@@ -26,9 +26,6 @@ class PointageOnlyAccessMiddleware:
         ("GET", "/api/sales/payment-modes/"),
         ("GET", "/api/sales/checkout/"),
         ("POST", "/api/sales/checkout/"),
-        ("GET", "/api/sales/cashiers/"),
-        ("POST", "/api/sales/cashiers/"),
-        ("POST", "/api/sales/cashiers/unlock/"),
         ("GET", "/api/ws/maintenance/"),
         ("GET", "/api/ws/changelog/"),
         ("POST", "/api/account/token_refresh/"),
@@ -58,8 +55,6 @@ class PointageOnlyAccessMiddleware:
     def _register_is_allowed(self, request):
         return (request.method, request.path) in self.register_paths or (
             request.method == "GET" and re.fullmatch(r"/api/stores/[0-9]+/logo/", request.path)
-        ) or (
-            request.method == "POST" and re.fullmatch(r"/api/sales/cashiers/[0-9]+/send-code/", request.path)
         )
 
     def _is_allowed(self, request):

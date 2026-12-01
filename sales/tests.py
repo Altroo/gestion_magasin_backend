@@ -73,6 +73,13 @@ def authenticated_client(user):
     return client
 
 
+def cashier_admin_client():
+    admin = User.objects.create_user("admin@example.test", "admin-password", is_staff=True)
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(admin)}")
+    return client
+
+
 def test_confirm_sale_reduces_stock_and_creates_audit_rows():
     user = create_user()
     store, product = create_store_setup(user)
@@ -191,31 +198,25 @@ def test_checkout_limits_failed_code_attempts():
     caches["checkout"].clear()
 
 
-def test_register_emails_unique_cashier_codes_and_attributes_each_sale():
+def test_admin_emails_unique_cashier_codes_and_register_attributes_each_sale():
     store, product = create_store_setup(create_user())
     register = User.objects.create_user("caisse@example.com", "register-password", is_cash_register=True)
     client = APIClient()
     session = start_register_session(register)
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {session['access']}")
+    admin = cashier_admin_client()
     caches["checkout"].clear()
     list_url = f"/api/sales/cashiers/?store={store.pk}"
-    unlock_url = "/api/sales/cashiers/unlock/"
 
     assert session["refresh_expiration"] is None
-    assert client.post(unlock_url, {"password": "wrong"}, format="json").status_code == 400
-    unlocked = client.post(unlock_url, {"password": "register-password"}, format="json")
-    assert unlocked.status_code == 200
-    token = unlocked.data["management_token"]
-    second_session = start_register_session(register)
-    other_browser = APIClient()
-    other_browser.credentials(HTTP_AUTHORIZATION=f"Bearer {second_session['access']}")
+    assert client.get(list_url).status_code == 403
+    assert client.post("/api/sales/cashiers/unlock/", {"password": "register-password"}, format="json").status_code == 403
 
     codes = []
     for name, email in (("Amal Benali", "amal@example.test"), ("Imane Idrissi", "imane@example.test")):
-        form = {"name": name, "email": email, "management_token": token}
-        assert client.post(list_url, {"name": name, "email": email}, format="json").status_code == 403
-        assert other_browser.post(list_url, form, format="json").status_code == 403
-        response = client.post(list_url, form, format="json")
+        form = {"name": name, "email": email}
+        assert client.post(list_url, form, format="json").status_code == 403
+        response = admin.post(list_url, form, format="json")
         assert response.status_code == 201
         assert response.data == {"id": response.data["id"], "name": name, "email": email, "has_sale_code": True}
         cashier = User.objects.get(pk=response.data["id"])
@@ -225,7 +226,7 @@ def test_register_emails_unique_cashier_codes_and_attributes_each_sale():
         code = re.search(r"\b[0-9]{4}\b", delivered.body).group()
         codes.append(code)
         assert SellerSaleCode.objects.get(seller=cashier).code_hash == sale_code_hash(code)
-        assert response.data in client.get(list_url).data
+        assert response.data in admin.get(list_url).data
 
         checkout = client.post("/api/sales/checkout/", {
             "store": store.pk,
@@ -241,15 +242,15 @@ def test_register_emails_unique_cashier_codes_and_attributes_each_sale():
         assert StockMovement.objects.get(source_id=sale.pk).created_by_id == cashier.pk
 
     assert len(set(codes)) == 2
-    first_page = client.get(f"{list_url}&page=1&page_size=1&ordering=-name&has_sale_code=true")
+    first_page = admin.get(f"{list_url}&page=1&page_size=1&ordering=-name&has_sale_code=true")
     assert first_page.status_code == 200
     assert first_page.data["count"] == 2
     assert first_page.data["results"][0]["name"] == "Imane Idrissi"
-    second_page = client.get(f"{list_url}&page=2&page_size=1&ordering=-name&has_sale_code=true")
+    second_page = admin.get(f"{list_url}&page=2&page_size=1&ordering=-name&has_sale_code=true")
     assert second_page.data["results"][0]["name"] == "Amal Benali"
-    filtered = client.get(f"{list_url}&page=1&search=Benali&email__istartswith=amal")
+    filtered = admin.get(f"{list_url}&page=1&search=Benali&email__istartswith=amal")
     assert [cashier["name"] for cashier in filtered.data["results"]] == ["Amal Benali"]
-    pending = client.get(f"{list_url}&page=1&has_sale_code=false")
+    pending = admin.get(f"{list_url}&page=1&has_sale_code=false")
     assert [cashier["email"] for cashier in pending.data["results"]] == ["seller@example.com"]
     listing = authenticated_client(User.objects.get(email="seller@example.com"))
     response = listing.get("/api/sales/", {"store": store.pk, "seller_label__icontains": "Amal", "ordering": "seller_label"})
@@ -260,29 +261,22 @@ def test_register_emails_unique_cashier_codes_and_attributes_each_sale():
 
 def test_cashier_creation_rolls_back_if_email_fails(monkeypatch):
     store, _ = create_store_setup(create_user())
-    register = User.objects.create_user("caisse@example.com", "register-password", is_cash_register=True)
-    client = APIClient()
-    session = start_register_session(register)
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {session['access']}")
-    caches["checkout"].clear()
-    token = client.post("/api/sales/cashiers/unlock/", {"password": "register-password"}, format="json").data["management_token"]
+    admin = cashier_admin_client()
 
     def unavailable(*args, **kwargs):
         raise OSError("Mail unavailable")
 
     monkeypatch.setattr("sales.cashiers.EmailMessage.send", unavailable)
-    response = client.post(f"/api/sales/cashiers/?store={store.pk}", {
+    response = admin.post(f"/api/sales/cashiers/?store={store.pk}", {
         "name": "Cashier",
         "email": "cashier@example.test",
-        "management_token": token,
     }, format="json")
     assert response.status_code == 503
     assert not User.objects.filter(email="cashier@example.test").exists()
     assert not SellerSaleCode.objects.exists()
-    caches["checkout"].clear()
 
 
-def test_register_can_send_first_code_from_an_existing_cashier_row(monkeypatch):
+def test_only_admin_can_send_first_code_from_an_existing_cashier_row(monkeypatch):
     cashier = create_user("cashier-row@example.test")
     outsider = create_user("other-store@example.test")
     store, product = create_store_setup(cashier)
@@ -290,32 +284,30 @@ def test_register_can_send_first_code_from_an_existing_cashier_row(monkeypatch):
     client = APIClient()
     session = start_register_session(register)
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {session['access']}")
+    admin = cashier_admin_client()
     caches["checkout"].clear()
-    unlock = client.post("/api/sales/cashiers/unlock/", {"password": "register-password"}, format="json")
-    grant = {"management_token": unlock.data["management_token"]}
     url = f"/api/sales/cashiers/{cashier.pk}/send-code/?store={store.pk}"
 
     assert client.post(url, {}, format="json").status_code == 403
-    assert client.post(url, {"management_token": "invalid"}, format="json").status_code == 403
-    assert authenticated_client(cashier).post(url, grant, format="json").status_code == 403
+    assert authenticated_client(cashier).post(url, {}, format="json").status_code == 403
     outsider_url = f"/api/sales/cashiers/{outsider.pk}/send-code/?store={store.pk}"
-    assert client.post(outsider_url, grant, format="json").status_code == 404
+    assert admin.post(outsider_url, {}, format="json").status_code == 404
 
     def unavailable(*args, **kwargs):
         raise OSError("Mail unavailable")
 
     with monkeypatch.context() as patch:
         patch.setattr("sales.cashiers.EmailMessage.send", unavailable)
-        assert client.post(url, grant, format="json").status_code == 503
+        assert admin.post(url, {}, format="json").status_code == 503
     assert not SellerSaleCode.objects.filter(seller=cashier).exists()
 
-    response = client.post(url, grant, format="json")
+    response = admin.post(url, {}, format="json")
     assert response.status_code == 200
     assert response.data["id"] == cashier.pk
     assert response.data["has_sale_code"] is True
     assert mail.outbox[-1].to == [cashier.email]
     code = re.search(r"\b[0-9]{4}\b", mail.outbox[-1].body).group()
-    assert client.post(url, grant, format="json").status_code == 409
+    assert admin.post(url, {}, format="json").status_code == 409
     assert len(mail.outbox) == 1
 
     checkout = client.post("/api/sales/checkout/", {
@@ -329,12 +321,10 @@ def test_register_can_send_first_code_from_an_existing_cashier_row(monkeypatch):
     caches["checkout"].clear()
 
 
-def test_admin_can_create_cashiers_and_send_existing_codes_with_own_session():
+def test_cashier_management_excludes_regular_sellers_and_non_register_stores():
     seller = create_user()
     store, _ = create_store_setup(seller)
-    admin = User.objects.create_user("admin@example.test", "admin-password", is_staff=True)
-    client = APIClient()
-    client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(admin)}")
+    client = cashier_admin_client()
     list_url = f"/api/sales/cashiers/?store={store.pk}"
     form = {"name": "Nora Idrissi", "email": "nora@example.test"}
 
@@ -346,19 +336,7 @@ def test_admin_can_create_cashiers_and_send_existing_codes_with_own_session():
     global_url = f"/api/sales/cashiers/?store={global_stock.pk}"
     assert client.get(global_url).status_code == 403
     assert client.post(global_url, form, format="json").status_code == 403
-    assert client.post("/api/sales/cashiers/unlock/", {}, format="json").status_code == 403
-
-    response = client.post(list_url, form, format="json")
-    assert response.status_code == 201
-    cashier = User.objects.get(pk=response.data["id"], is_cashier_profile=True)
-    assert not cashier.has_usable_password()
-    assert mail.outbox[-1].to == [cashier.email]
-    assert response.data in client.get(list_url).data
-
-    pending = client.post(f"/api/sales/cashiers/{seller.pk}/send-code/?store={store.pk}", {}, format="json")
-    assert pending.status_code == 200
-    assert pending.data["has_sale_code"] is True
-    assert mail.outbox[-1].to == [seller.email]
+    assert client.post("/api/sales/cashiers/unlock/", {}, format="json").status_code == 404
 
 
 def test_wholesale_sale_requires_user_permission():

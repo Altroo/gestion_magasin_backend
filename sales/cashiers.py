@@ -1,9 +1,6 @@
 import logging
 import secrets
 
-from django.contrib.auth.hashers import check_password
-from django.core import signing
-from django.core.cache import caches
 from django.core.mail import EmailMessage
 from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, F, Value, When
@@ -13,11 +10,10 @@ from django.views.decorators.debug import sensitive_variables
 from rest_framework import permissions, serializers, status
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.response import Response
-from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from account.models import CustomUser, SellerSaleCode
-from account.register import REGISTER_SESSION_CLAIM, sale_code_hash
+from account.register import sale_code_hash
 from gestion_magasin_backend.utils import CustomPagination
 from sales.filters import CashierFilter
 from store.models import Role, StoreMembership
@@ -25,8 +21,6 @@ from store.permissions import WRITE_ROLES, cash_register_stores, get_store_from_
 
 
 logger = logging.getLogger(__name__)
-MANAGEMENT_TOKEN_SALT = "gestion-magasin.cashier-management"
-MANAGEMENT_TOKEN_AGE = 600
 
 
 class CashierEmailUnavailable(APIException):
@@ -39,55 +33,16 @@ class CashierCodeAlreadyAssigned(APIException):
     default_detail = "Ce caissier a déjà un code de vente."
 
 
-class CashierUnlockThrottle(UserRateThrottle):
-    rate = "5/min"
-    scope = "cashier_management_unlock"
-    cache = caches["checkout"]
-
-
-class CashierUnlockSerializer(serializers.Serializer):
-    password = serializers.CharField(write_only=True, max_length=4096, trim_whitespace=False)
-
-
-class CashierManagementSerializer(serializers.Serializer):
-    management_token = serializers.CharField(write_only=True, max_length=512, required=False)
-
-
-class CashierCreateSerializer(CashierManagementSerializer):
+class CashierCreateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=100)
     email = serializers.EmailField(max_length=254)
 
 
-def _require_register(request):
-    if not request.user.is_cash_register:
-        raise PermissionDenied("Connectez-vous avec le compte Caisse.")
-
-
 def _cashier_store(request):
-    user = request.user
-    if user.pointage_only or not (user.is_cash_register or user.is_staff):
-        raise PermissionDenied("Connectez-vous avec le compte Caisse ou un compte administrateur.")
     store = get_store_from_request(request, roles=WRITE_ROLES)
     if not cash_register_stores().filter(pk=store.pk).exists():
         raise PermissionDenied("Ce magasin ne dispose pas de caisse.")
     return store
-
-
-def _management_claims(request):
-    session_id = request.auth.get(REGISTER_SESSION_CLAIM) if request.auth else None
-    if not session_id:
-        raise PermissionDenied("Reconnectez-vous avec le compte Caisse.")
-    return {"user": request.user.pk, "session": session_id}
-
-
-@sensitive_variables("token")
-def _check_management_token(request, token):
-    try:
-        claims = signing.loads(token, salt=MANAGEMENT_TOKEN_SALT, max_age=MANAGEMENT_TOKEN_AGE)
-    except signing.BadSignature:
-        raise PermissionDenied("Déverrouillez à nouveau la gestion des caissiers.") from None
-    if claims != _management_claims(request):
-        raise PermissionDenied("Déverrouillez à nouveau la gestion des caissiers.")
 
 
 @sensitive_variables("code")
@@ -132,25 +87,8 @@ def _cashier_data(user):
     return {"id": user.pk, "name": str(user), "email": user.email, "has_sale_code": hasattr(user, "sale_code")}
 
 
-class CashierUnlockView(APIView):
-    permission_classes = (permissions.IsAuthenticated,)
-    throttle_classes = (CashierUnlockThrottle,)
-
-    @staticmethod
-    @sensitive_variables()
-    def post(request):
-        _require_register(request)
-        claims = _management_claims(request)
-        serializer = CashierUnlockSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        if not check_password(serializer.validated_data["password"], request.user.password):
-            raise ValidationError({"password": ["Mot de passe du compte Caisse incorrect."]})
-        token = signing.dumps(claims, salt=MANAGEMENT_TOKEN_SALT)
-        return Response({"management_token": token}, headers={"Cache-Control": "no-store"})
-
-
 class CashierListCreateView(APIView):
-    permission_classes = (permissions.IsAuthenticated,)
+    permission_classes = (permissions.IsAdminUser,)
 
     @staticmethod
     def get(request):
@@ -183,9 +121,6 @@ class CashierListCreateView(APIView):
         serializer = CashierCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        if request.user.is_cash_register:
-            _check_management_token(request, data.get("management_token", ""))
-
         email = data["email"].lower()
         user = CustomUser.objects.select_for_update().filter(email__iexact=email).first()
         if user is None:
@@ -207,18 +142,13 @@ class CashierListCreateView(APIView):
 
 
 class CashierSendCodeView(APIView):
-    permission_classes = (permissions.IsAuthenticated,)
+    permission_classes = (permissions.IsAdminUser,)
 
     @staticmethod
     @sensitive_variables()
     @transaction.atomic
     def post(request, pk):
         store = _cashier_store(request)
-        serializer = CashierManagementSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        if request.user.is_cash_register:
-            _check_management_token(request, serializer.validated_data.get("management_token", ""))
-
         members = seller_memberships().filter(store=store).values("user_id")
         user = CustomUser.objects.select_for_update().filter(pk=pk, pk__in=members).first()
         if user is None:
