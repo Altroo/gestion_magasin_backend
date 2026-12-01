@@ -71,6 +71,22 @@ class StockBalance(models.Model):
         return self.effective_min_stock > 0 and self.quantity <= self.effective_min_stock
 
 
+class StockImportBatch(models.Model):
+    store = models.ForeignKey("store.Store", on_delete=models.PROTECT, related_name="stock_imports")
+    imported_by = models.ForeignKey(
+        "accounts.CustomUser", on_delete=models.SET_NULL, null=True, related_name="stock_imports"
+    )
+    file_name = models.CharField(max_length=255)
+    fingerprint = models.CharField(max_length=64)
+    imported_count = models.PositiveIntegerField()
+    date_created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("store", "fingerprint"), name="unique_stock_import_file")
+        ]
+
+
 class StockMovement(models.Model):
     class Types(models.TextChoices):
         SALE = "sale", _("Vente")

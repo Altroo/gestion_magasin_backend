@@ -91,26 +91,6 @@ class StockMovementSerializer(serializers.ModelSerializer):
         read_only_fields = ["created_by", "balance_after", "date_created"]
 
 
-class StockAdjustmentSerializer(serializers.Serializer):
-    product = serializers.IntegerField()
-    quantity = serializers.DecimalField(max_digits=12, decimal_places=3)
-    movement_type = serializers.ChoiceField(
-        choices=[
-            StockMovement.Types.PURCHASE,
-            StockMovement.Types.ADJUSTMENT,
-            StockMovement.Types.INVENTORY,
-            StockMovement.Types.IMPORT,
-            StockMovement.Types.RETURN,
-        ],
-        default=StockMovement.Types.ADJUSTMENT,
-    )
-    unit_cost = serializers.DecimalField(
-        max_digits=12, decimal_places=2, required=False
-    )
-    note = serializers.CharField(max_length=2000, required=False, allow_blank=True)
-    allow_negative = serializers.BooleanField(required=False, default=False)
-
-
 class StockThresholdSerializer(serializers.Serializer):
     min_stock = serializers.DecimalField(max_digits=12, decimal_places=3)
 

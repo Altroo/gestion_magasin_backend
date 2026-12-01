@@ -7,7 +7,7 @@
 	<meta name="x-apple-disable-message-reformatting">
 	<meta http-equiv="X-UA-Compatible" content="IE=edge">
 	<meta content="telephone=no" name="format-detection">
-	<title>Guide d'importation des articles - E.B.H Gestion Magasin</title>
+	<title>{% block page_title %}Guide d'importation des articles - E.B.H Gestion Magasin{% endblock %}</title>
 	<!--[if (mso 16)]>
 	<style type="text/css">
 		a {
@@ -163,7 +163,7 @@
 															    style="padding-right:20px;Margin:0">
 																<h1
 																	style="Margin:0;line-height:29px;mso-line-height-rule:exactly;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;font-size:28px;font-style:normal;font-weight:normal;color:#0D070B;text-align:left">
-																	Guide d'importation des articles</h1></td>
+																	{% block heading %}Guide d'importation des articles{% endblock %}</h1></td>
 														</tr>
 													</table>
 												</td>
@@ -189,9 +189,9 @@
 																	Bonjour {{ first_name }},</p>
 																<p
 																	style="margin:0;margin-top:10px;-webkit-text-size-adjust:none;-ms-text-size-adjust:none;mso-line-height-rule:exactly;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;line-height:24px;color:#0D070B;font-size:16px;letter-spacing: -0.01em">
-																	Vous trouverez ci-joint un fichier modèle pour l'importation des articles.
+																	{% block introduction %}Vous trouverez ci-joint un fichier modèle pour l'importation des articles.
 																	Notre système accepte les formats <strong>CSV</strong>, <strong>Excel (.xls)</strong> et <strong>Excel (.xlsx)</strong>.
-																	Voici les spécifications détaillées de chaque champ :</p>
+																	Voici les spécifications détaillées de chaque champ :{% endblock %}</p>
 															</td>
 														</tr>
 														<tr>
@@ -205,11 +205,11 @@
 														<tr>
 															<td align="left"
 															    style="padding:0;Margin:0;padding-top:10px;padding-left:20px;padding-right:20px">
-																<ul style="margin:0;padding-left:20px;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;font-size:15px;color:#0D070B;line-height:22px;">
+																<ul style="margin:0;padding-left:20px;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;font-size:15px;color:#0D070B;line-height:22px;">{% block formats %}
 																	<li style="margin-bottom:8px;"><strong>CSV (.csv)</strong> - Fichier texte avec séparateur point-virgule (;)</li>
 																	<li style="margin-bottom:8px;"><strong>Excel (.xls)</strong> - Format Excel 97-2003</li>
 																	<li style="margin-bottom:8px;"><strong>Excel (.xlsx)</strong> - Format Excel moderne (2007+)</li>
-																</ul>
+																{% endblock %}</ul>
 															</td>
 														</tr>
 														<tr>
@@ -223,7 +223,7 @@
 														<tr>
 															<td align="left"
 															    style="padding:0;Margin:0;padding-top:10px;padding-left:20px;padding-right:20px">
-																<table class="field-table">
+																<table class="field-table">{% block fields %}
 																	<tr>
 																		<td class="field-name">Réf</td>
 																		<td class="field-info"><strong>Obligatoire.</strong> Référence unique de l'article. Elle est aussi utilisée comme code barre lors de l'import historique.</td>
@@ -272,7 +272,7 @@
 																		<td class="field-name">Durée</td>
 																		<td class="field-info"><strong>Optionnel.</strong> Durée de conservation en jours.</td>
 																	</tr>
-																</table>
+																{% endblock %}</table>
 															</td>
 														</tr>
 														<tr>
@@ -286,7 +286,7 @@
 														<tr>
 															<td align="left"
 															    style="padding:0;Margin:0;padding-top:10px;padding-left:20px;padding-right:20px">
-																<ul style="margin:0;padding-left:20px;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;font-size:15px;color:#0D070B;line-height:22px;">
+																<ul style="margin:0;padding-left:20px;font-family:Arial, 'helvetica neue', Helvetica, verdana, sans-serif;font-size:15px;color:#0D070B;line-height:22px;">{% block points %}
 																	<li style="margin-bottom:8px;">La première ligne doit contenir les en-têtes de colonnes</li>
 																	<li style="margin-bottom:8px;">Pour les fichiers CSV, utilisez le point-virgule (;) comme séparateur</li>
 																	<li style="margin-bottom:8px;">Pour les fichiers CSV, l'encodage doit être UTF-8</li>
@@ -295,7 +295,7 @@
 																	<li style="margin-bottom:8px;">Les colonnes <strong>Réf</strong>, <strong>Désignation</strong>, <strong>P Achat</strong>, <strong>P Gros</strong>, <strong>P Details</strong>, <strong>P Comptoir</strong> et <strong>Stock Alert</strong> doivent être renseignées</li>
 																	<li style="margin-bottom:8px;">Les familles et unités absentes seront créées automatiquement pendant l'import</li>
 																	<li style="margin-bottom:8px;">Vérifiez les références avant import pour éviter les doublons de codes barres</li>
-																</ul>
+																{% endblock %}</ul>
 															</td>
 														</tr>
 														<tr>

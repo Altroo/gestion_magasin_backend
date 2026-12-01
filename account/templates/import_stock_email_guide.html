@@ -1,0 +1,36 @@
+{% extends "import_email_guide.html" %}
+
+{% block page_title %}Guide d’importation du stock - E.B.H Gestion Magasin{% endblock %}
+{% block heading %}Guide d’importation du stock{% endblock %}
+{% block introduction %}
+Vous trouverez ci-joint les modèles Excel et CSV pour ajouter du stock à MBR SOUTH.
+Ouvrez <strong>MBR South</strong>, puis <strong>Stock</strong> et <strong>Importer stock</strong> pour envoyer votre fichier.
+{% endblock %}
+
+{% block formats %}
+<li style="margin-bottom:8px;"><strong>CSV (.csv)</strong> - Fichier texte UTF-8 avec séparateur point-virgule</li>
+<li style="margin-bottom:8px;"><strong>Excel (.xlsx)</strong> - Classeur Excel moderne</li>
+{% endblock %}
+
+{% block fields %}
+<tr>
+	<td class="field-name">Code article</td>
+	<td class="field-info"><strong>Obligatoire.</strong> Référence ou code-barres d’un article existant. Copiez le code exact et conservez les zéros au début.</td>
+</tr>
+<tr>
+	<td class="field-name">Quantité à ajouter</td>
+	<td class="field-info"><strong>Obligatoire.</strong> Quantité positive à ajouter au stock de MBR SOUTH. Utilisez l’unité de l’article et jusqu’à trois décimales.</td>
+</tr>
+<tr>
+	<td class="field-name">Coût unitaire</td>
+	<td class="field-info"><strong>Optionnel.</strong> Coût par unité, avec jusqu’à deux décimales. Laissez la cellule vide pour conserver le coût existant.</td>
+</tr>
+{% endblock %}
+
+{% block points %}
+<li style="margin-bottom:8px;">Gardez les en-têtes dans la première ligne et utilisez une seule ligne par article.</li>
+<li style="margin-bottom:8px;">Pour Excel, utilisez la feuille <strong>Stock</strong> du modèle et conservez la colonne des codes au format Texte.</li>
+<li style="margin-bottom:8px;">Les nombres décimaux peuvent utiliser le point ou la virgule.</li>
+<li style="margin-bottom:8px;">Donnez un nom distinct au fichier de chaque livraison. Si vous réimportez le même fichier, l’application reconnaît l’import déjà effectué.</li>
+<li style="margin-bottom:8px;">Si une ligne est signalée, corrigez le fichier avant de réessayer. Les quantités sont appliquées lorsque tout le fichier est valide.</li>
+{% endblock %}

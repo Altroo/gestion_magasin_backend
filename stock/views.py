@@ -1,5 +1,6 @@
 import json
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -24,6 +25,7 @@ from stock.filters import (
     StockMovementFilter,
     StockTransferFilter,
 )
+from stock.importers import IMPORT_FILE_REQUIRED, import_stock_from_workbook
 from store.models import Role, Store
 from stock.models import (
     InventoryLine,
@@ -43,7 +45,6 @@ from stock.serializers import (
     PurchaseSerializer,
     StockAddRequestDecisionSerializer,
     StockAddRequestSerializer,
-    StockAdjustmentSerializer,
     StockBalanceSerializer,
     StockMovementSerializer,
     StockThresholdSerializer,
@@ -97,9 +98,12 @@ def _stock_balance_queryset(request):
     return queryset
 
 
-def _get_stock_balance_for_user(request, pk):
+def _get_stock_balance_for_user(request, pk, *, lock=False):
+    queryset = _stock_balance_base_queryset(request)
+    if lock:
+        queryset = queryset.select_for_update(of=("self",))
     try:
-        return _stock_balance_base_queryset(request).get(pk=pk)
+        return queryset.get(pk=pk)
     except StockBalance.DoesNotExist:
         raise Http404(_("Aucun solde stock ne correspond à la requête."))
 
@@ -117,6 +121,11 @@ def _ensure_store_management_access(user, store_id):
 def _ensure_global_stock_store(store):
     if store.code != "mbr-south" or not store.is_global_stock:
         raise PermissionDenied("Les entrées de stock doivent utiliser MBR SOUTH.")
+
+
+def _ensure_balance_quantity_unchanged(balance, data):
+    if any(data.get(field, getattr(balance, field)) != getattr(balance, field) for field in ("quantity", "product", "store")):
+        raise ValidationError({"file": [IMPORT_FILE_REQUIRED]})
 
 
 def _ensure_stock_approval_access(user, store_id):
@@ -213,13 +222,7 @@ class StockBalanceListCreateView(APIView):
 
     @staticmethod
     def post(request, *args, **kwargs):
-        serializer = StockBalanceSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        _ensure_global_stock_store(serializer.validated_data["store"])
-        balance = serializer.save()
-        return Response(
-            StockBalanceSerializer(balance).data, status=status.HTTP_201_CREATED
-        )
+        raise ValidationError({"file": [IMPORT_FILE_REQUIRED]})
 
 
 class StockBalanceDetailEditDeleteView(APIView):
@@ -229,11 +232,13 @@ class StockBalanceDetailEditDeleteView(APIView):
         balance = _get_stock_balance_for_user(request, pk)
         return Response(StockBalanceSerializer(balance).data, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def put(self, request, pk, *args, **kwargs):
-        balance = _get_stock_balance_for_user(request, pk)
+        balance = _get_stock_balance_for_user(request, pk, lock=True)
         _ensure_balance_management_access(request.user, balance)
         serializer = StockBalanceSerializer(balance, data=request.data)
         serializer.is_valid(raise_exception=True)
+        _ensure_balance_quantity_unchanged(balance, serializer.validated_data)
         next_store = serializer.validated_data.get("store", balance.store)
         _ensure_global_stock_store(balance.store)
         _ensure_global_stock_store(next_store)
@@ -244,11 +249,13 @@ class StockBalanceDetailEditDeleteView(APIView):
         serializer.save()
         return Response(serializer.data, status=status.HTTP_200_OK)
 
+    @transaction.atomic
     def patch(self, request, pk, *args, **kwargs):
-        balance = _get_stock_balance_for_user(request, pk)
+        balance = _get_stock_balance_for_user(request, pk, lock=True)
         _ensure_balance_management_access(request.user, balance)
         serializer = StockBalanceSerializer(balance, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        _ensure_balance_quantity_unchanged(balance, serializer.validated_data)
         next_store = serializer.validated_data.get("store", balance.store)
         _ensure_global_stock_store(balance.store)
         _ensure_global_stock_store(next_store)
@@ -275,22 +282,45 @@ class StockAdjustmentView(APIView):
         store = get_store_from_request(request, roles=MANAGEMENT_ROLES)
         _ensure_global_stock_store(store)
         _ensure_stock_approval_access(request.user, store.pk)
-        serializer = StockAdjustmentSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        product = Product.objects.get(pk=serializer.validated_data["product"])
-        movement = apply_stock_movement(
-            store=store,
-            product=product,
-            quantity=serializer.validated_data["quantity"],
-            movement_type=serializer.validated_data["movement_type"],
-            user=request.user,
-            unit_cost=serializer.validated_data.get("unit_cost"),
-            note=serializer.validated_data.get("note", ""),
-            allow_negative=serializer.validated_data.get("allow_negative", False),
-        )
+        raise ValidationError({"file": [IMPORT_FILE_REQUIRED]})
+
+
+def _stock_import_store(request):
+    store = get_global_stock_store_from_request(request, roles={Role.Codes.DIRECTION})
+    if not (request.user.is_staff or request.user.can_create):
+        raise PermissionDenied("Vous n’avez pas la permission d’importer le stock.")
+    return store
+
+
+class StockImportWorkbookView(APIView):
+    permission_classes = (permissions.IsAuthenticated,)
+    parser_classes = (MultiPartParser,)
+
+    @staticmethod
+    def post(request):
+        store = _stock_import_store(request)
+        file_obj = request.FILES.get("file")
+        if not file_obj:
+            raise ValidationError({"file": ["Choisissez un fichier Excel (.xlsx) ou CSV (.csv)."]})
+        if file_obj.size > settings.DATA_UPLOAD_MAX_MEMORY_SIZE:
+            raise ValidationError({"file": ["Le fichier dépasse la taille maximale de 20 Mo."]})
+        batch, created = import_stock_from_workbook(file_obj, store=store, user=request.user)
         return Response(
-            StockMovementSerializer(movement).data, status=status.HTTP_201_CREATED
+            {"id": batch.pk, "imported_count": batch.imported_count, "already_imported": not created},
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
+
+
+class StockImportGuideEmailView(APIView):
+    permission_classes = (permissions.IsAuthenticated,)
+
+    @staticmethod
+    def post(request):
+        from account.tasks import send_stock_import_guide_email
+
+        _stock_import_store(request)
+        send_stock_import_guide_email.apply_async((request.user.pk, request.user.email))
+        return Response(status=status.HTTP_202_ACCEPTED)
 
 
 class StockAddRequestListCreateView(APIView):

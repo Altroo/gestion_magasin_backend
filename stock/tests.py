@@ -1,19 +1,24 @@
 from decimal import Decimal
+from io import BytesIO
 import json
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
+from openpyxl import Workbook, load_workbook
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from catalog.models import Category, Product, ProductUnit
 from notification.models import Notification, NotificationPreference
+from stock.importers import STOCK_IMPORT_HEADERS
 from stock.models import (
     InventorySession,
     Purchase,
     StockAddRequest,
     StockBalance,
+    StockImportBatch,
     StockMovement,
     StockTransfer,
 )
@@ -65,6 +70,115 @@ def create_balance(store, category, reference, name, quantity, min_stock, unit=N
         min_stock=Decimal(min_stock),
         average_cost=Decimal("10.00"),
     )
+
+
+def stock_import_csv(lines, filename="livraison-001.csv"):
+    headers = ";".join(STOCK_IMPORT_HEADERS)
+    contents = "\ufeff" + "\n".join([headers, *lines]) + "\n"
+    return SimpleUploadedFile(filename, contents.encode("utf-8"), content_type="text/csv")
+
+
+def test_stock_import_adds_quantities_by_reference_and_barcode_and_is_retry_safe():
+    user, store, category = create_store_setup(role_code=Role.Codes.DIRECTION, is_global_stock=True)
+    user.can_create = True
+    user.save(update_fields=["can_create"])
+    balance = create_balance(store, category, "ART-STOCK", "Article importé", "5", "2")
+    barcode_product = Product.objects.create(barcode="000987", name="Article par code-barres", category=category)
+    client = authenticated_client(user)
+    url = f"/api/stock/balances/import/?store={store.pk}"
+    rows = ["ART-STOCK;2,50;", "000987;4;3,25"]
+
+    imported = client.post(url, {"file": stock_import_csv(rows)}, format="multipart")
+    assert imported.status_code == 201
+    assert imported.data == {"id": imported.data["id"], "imported_count": 2, "already_imported": False}
+    repeated = client.post(url, {"file": stock_import_csv(list(reversed(rows)))}, format="multipart")
+    assert repeated.status_code == 200
+    assert repeated.data == {**imported.data, "already_imported": True}
+    balance.refresh_from_db()
+    assert balance.quantity == Decimal("7.500")
+    assert balance.average_cost == Decimal("10.00")
+    barcode_balance = StockBalance.objects.get(store=store, product=barcode_product)
+    assert barcode_balance.quantity == Decimal("4")
+    assert barcode_balance.average_cost == Decimal("3.25")
+    assert StockMovement.objects.filter(
+        store=store, movement_type=StockMovement.Types.IMPORT, source_type="stock_import",
+        source_id=imported.data["id"], created_by=user,
+    ).count() == 2
+    assert StockImportBatch.objects.count() == 1
+
+
+def test_stock_import_workbook_rejects_invalid_rows_without_applying_other_rows():
+    _, store, category = create_store_setup(is_global_stock=True)
+    balance = create_balance(store, category, "ART-STOCK", "Article importé", "5", "2")
+    admin = User.objects.create_user(email="admin-stock@example.test", password="securepass123", is_staff=True)
+    client = authenticated_client(admin)
+    url = f"/api/stock/balances/import/?store={store.pk}"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Stock"
+    sheet.append(STOCK_IMPORT_HEADERS)
+    sheet.append(["ART-STOCK", 3.25])
+    sheet.append(["UNKNOWN", 4])
+
+    def upload():
+        with BytesIO() as buffer:
+            workbook.save(buffer)
+            return SimpleUploadedFile("livraison.xlsx", buffer.getvalue())
+
+    invalid = client.post(url, {"file": upload()}, format="multipart")
+    assert invalid.status_code == 400
+    assert "Ligne 3" in invalid.data["details"]["file"][0]
+    balance.refresh_from_db()
+    assert balance.quantity == Decimal("5")
+    assert not StockImportBatch.objects.exists()
+    assert not StockMovement.objects.exists()
+
+    sheet.delete_rows(3)
+    valid = client.post(url, {"file": upload()}, format="multipart")
+    assert valid.status_code == 201
+    balance.refresh_from_db()
+    assert balance.quantity == Decimal("8.250")
+
+
+def test_stock_import_guide_uses_articles_layout_and_sends_both_templates():
+    _, store, _ = create_store_setup(is_global_stock=True)
+    admin = User.objects.create_user(email="admin-stock@example.test", password="securepass123", is_staff=True)
+    client = authenticated_client(admin)
+    response = client.post(f"/api/stock/balances/import-guide/?store={store.pk}", {}, format="json")
+    assert response.status_code == 202
+    guide = mail.outbox[-1]
+    assert guide.to == [admin.email]
+    assert all(section in guide.body for section in ("Formats supportés", "Structure du fichier", "Points importants"))
+    assert "Guide d'importation des articles" not in guide.body
+    attachments = {name: content for name, content, _ in guide.attachments}
+    assert attachments["modele_stock.csv"].lstrip("\ufeff").strip() == ";".join(STOCK_IMPORT_HEADERS)
+    workbook = load_workbook(BytesIO(attachments["modele_stock.xlsx"]), read_only=True)
+    try:
+        assert list(workbook["Stock"].values) == [STOCK_IMPORT_HEADERS]
+    finally:
+        workbook.close()
+
+
+def test_stock_import_denies_unapproved_users_and_legacy_manual_stock_writes():
+    manager, store, category = create_store_setup(is_global_stock=True)
+    balance = create_balance(store, category, "ART-STOCK", "Article importé", "5", "2")
+    direction, _ = Role.objects.get_or_create(
+        code=Role.Codes.DIRECTION, defaults={"name": "Direction", "rank": 2}
+    )
+    StoreMembership.objects.filter(store=store, user=manager).update(role=direction)
+    client = authenticated_client(manager)
+    assert client.post(f"/api/stock/balances/import/?store={store.pk}", {"file": stock_import_csv(["ART-STOCK;1;"])}, format="multipart").status_code == 403
+    assert client.post(f"/api/stock/balances/import-guide/?store={store.pk}", {}, format="json").status_code == 403
+
+    admin = User.objects.create_user(email="admin-stock@example.test", password="securepass123", is_staff=True)
+    client = authenticated_client(admin)
+    assert client.post("/api/stock/balances/", {"store": store.pk, "product": balance.product_id, "quantity": "8"}, format="json").status_code == 400
+    assert client.post(f"/api/stock/balances/adjust/?store={store.pk}", {"product": balance.product_id, "quantity": "3"}, format="json").status_code == 400
+    assert client.patch(f"/api/stock/balances/{balance.pk}/", {"quantity": "8"}, format="json").status_code == 400
+    assert client.patch(f"/api/stock/balances/{balance.pk}/threshold/", {"min_stock": "3"}, format="json").status_code == 200
+    balance.refresh_from_db()
+    assert balance.quantity == Decimal("5")
+    assert balance.min_stock == Decimal("3")
 
 
 def test_stock_list_filters_low_stock_and_numeric_quantity():

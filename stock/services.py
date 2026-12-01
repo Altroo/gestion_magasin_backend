@@ -15,6 +15,9 @@ from stock.models import (
 from store.models import Store
 
 
+MAX_STOCK_QUANTITY = Decimal("999999999.999")
+
+
 def _decimal(value) -> Decimal:
     if isinstance(value, Decimal):
         return value
@@ -60,6 +63,8 @@ def apply_stock_movement(
 
     balance = get_locked_balance(store, product)
     next_quantity = balance.quantity + delta
+    if abs(next_quantity) > MAX_STOCK_QUANTITY:
+        raise ValidationError({"quantity": [f"Quantité maximale dépassée pour {product.name}."]})
     if next_quantity < 0 and not allow_negative:
         raise ValidationError(
             {

@@ -131,6 +131,46 @@ def send_csv_example_email(self, user_pk, email_):
 
 
 @app.task(bind=True, serializer="json", max_retries=3)
+def send_stock_import_guide_email(self, user_pk, email_):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    from stock.importers import STOCK_IMPORT_HEADERS
+
+    try:
+        user = CustomUser.objects.get(pk=user_pk, is_active=True)
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Stock"
+        sheet.append(STOCK_IMPORT_HEADERS)
+        sheet.freeze_panes = "A2"
+        sheet.column_dimensions["A"].number_format = "@"
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+            cell.fill = PatternFill(start_color="CCE5FF", end_color="CCE5FF", fill_type="solid")
+            sheet.column_dimensions[cell.column_letter].width = 26
+        with BytesIO() as buffer:
+            workbook.save(buffer)
+            excel_content = buffer.getvalue()
+        workbook.close()
+
+        message = render_to_string("import_stock_email_guide.html", {"first_name": user.first_name})
+        email = EmailMessage("Guide d’importation du stock - E.B.H Gestion Magasin", message, to=(email_,))
+        email.content_subtype = "html"
+        email.attach("modele_stock.csv", "\ufeff" + ";".join(STOCK_IMPORT_HEADERS) + "\r\n", "text/csv")
+        email.attach(
+            "modele_stock.xlsx", excel_content,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        email.send()
+    except ObjectDoesNotExist:
+        logger.warning("Utilisateur %s introuvable pour le guide d’importation du stock", user_pk)
+    except Exception as exc:
+        logger.exception("Échec de l’envoi du guide d’importation du stock pour l’utilisateur %s", user_pk)
+        raise self.retry(exc=exc, countdown=60)
+
+
+@app.task(bind=True, serializer="json", max_retries=3)
 def send_attendance_import_guide_email(self, user_pk, email_):
     """Send the attendance import guide with an Excel template attached."""
     try:
