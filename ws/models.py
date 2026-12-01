@@ -35,7 +35,7 @@ class WsMaintenanceState(models.Model):
 
 
 class ChangelogEntry(models.Model):
-    date = models.DateField(default=timezone.localdate, unique=True)
+    date = models.DateField(default=timezone.localdate)
     version = models.CharField(
         max_length=20,
         blank=True,
@@ -64,6 +64,7 @@ class ChangelogEntry(models.Model):
 
     class Meta:
         ordering = ("-date", "-pk")
+        constraints = [models.UniqueConstraint(fields=("date", "version"), name="unique_changelog_release_per_day")]
         verbose_name = _("Changelog entry")
         verbose_name_plural = _("Changelog")
 

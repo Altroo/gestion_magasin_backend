@@ -15,6 +15,18 @@ WRITE_ROLES = {
 MANAGEMENT_ROLES = {Role.Codes.DIRECTION, Role.Codes.RESPONSABLE}
 
 
+def cash_register_stores():
+    return Store.objects.filter(is_active=True, is_global_stock=False).exclude(code="mbr-south")
+
+
+def seller_memberships():
+    return StoreMembership.objects.filter(
+        is_active=True, store__is_active=True, store__is_global_stock=False,
+        role__code=Role.Codes.VENDEUR, user__is_active=True,
+        user__is_cash_register=False, user__pointage_only=False,
+    ).exclude(store__code="mbr-south")
+
+
 def _role_values(roles: Iterable[str] | None) -> set[str] | None:
     if roles is None:
         return None
@@ -37,6 +49,8 @@ def user_store_ids(user, roles: Iterable[str] | None = None) -> list[int]:
 def user_has_store_access(user, store_id: int, roles: Iterable[str] | None = None) -> bool:
     if not user or not user.is_authenticated:
         return False
+    if user.is_cash_register:
+        return (not roles or Role.Codes.VENDEUR in roles) and cash_register_stores().filter(pk=store_id).exists()
     if user.is_staff or getattr(user, "pointage_only", False):
         return Store.objects.filter(pk=store_id, is_active=True).exists()
     role_values = _role_values(roles)
@@ -79,7 +93,9 @@ def get_store_from_request(request, roles: Iterable[str] | None = None) -> Store
             raise PermissionDenied("Vous n'avez pas accès à ce magasin.")
         return Store.objects.get(pk=store_id, is_active=True)
 
-    if request.user.is_staff:
+    if request.user.is_cash_register:
+        store = cash_register_stores().order_by("name").first()
+    elif request.user.is_staff:
         store = Store.objects.filter(is_active=True).order_by("name").first()
     else:
         membership = (

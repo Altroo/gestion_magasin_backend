@@ -12,13 +12,14 @@ class CustomUserAdmin(UserAdmin):
     add_form = CustomAuthShopCreationForm
     form = CustomAuthShopChangeForm
     model = CustomUser
-    readonly_fields = ("date_updated",)
+    readonly_fields = ("date_updated", "is_cash_register")
     list_display = (
         "id",
         "email",
         "first_name",
         "last_name",
         "is_staff",
+        "is_cash_register",
         "pointage_only",
         "is_active",
         "date_joined",
@@ -58,6 +59,7 @@ class CustomUserAdmin(UserAdmin):
                     "can_create_promotion",
                     "can_wholesale_sale",
                     "pointage_only",
+                    "is_cash_register",
                 )
             },
         ),

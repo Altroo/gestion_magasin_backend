@@ -103,8 +103,9 @@ def test_confirm_sale_reduces_stock_and_creates_audit_rows():
 
 
 def test_checkout_lists_eligible_sellers_and_records_the_selected_seller():
-    session_user = create_user()
-    store, product = create_store_setup(session_user)
+    setup_seller = create_user()
+    store, product = create_store_setup(setup_seller)
+    register = User.objects.create_user(email="caisse@example.com", password="securepass123", is_cash_register=True)
     seller = User.objects.create_user(email="colleague@example.com", password="colleague-pass")
     role = Role.objects.get(code=Role.Codes.VENDEUR)
     StoreMembership.objects.create(user=seller, store=store, role=role)
@@ -113,14 +114,17 @@ def test_checkout_lists_eligible_sellers_and_records_the_selected_seller():
     StoreMembership.objects.create(user=inactive, store=store, role=role, is_active=False)
     sso_only = User.objects.create_user(email="sso@example.com", password=None)
     StoreMembership.objects.create(user=sso_only, store=store, role=role)
-    client = authenticated_client(session_user)
+    client = authenticated_client(register)
     url = "/api/sales/checkout/"
     caches["checkout"].clear()
+    assert authenticated_client(seller).put("/api/account/sale-code/", {"code": "0427"}, format="json").status_code == 204
 
     options = client.get(url, {"store": store.pk})
     assert options.status_code == 200
-    assert {item["id"] for item in options.data} == {session_user.pk, seller.pk}
-    assert all(set(item) == {"id", "name"} for item in options.data)
+    assert {item["id"]: item["has_sale_code"] for item in options.data} == {
+        setup_seller.pk: False, seller.pk: True, sso_only.pk: False,
+    }
+    assert all(set(item) == {"id", "name", "has_sale_code"} for item in options.data)
     assert authenticated_client(outsider).get(url, {"store": store.pk}).status_code == 403
 
     payload = {
@@ -130,17 +134,18 @@ def test_checkout_lists_eligible_sellers_and_records_the_selected_seller():
         "seller_id": seller.pk,
     }
     assert client.post(url, payload, format="json").status_code == 400
-    assert client.post(url, {**payload, "password": "securepass123"}, format="json").status_code == 400
+    assert client.post(url, {**payload, "code": "4321"}, format="json").status_code == 400
     assert client.post(
-        url, {**payload, "seller_id": outsider.pk, "password": "securepass123"}, format="json"
+        url, {**payload, "seller_id": outsider.pk, "code": "0427"}, format="json"
     ).status_code == 403
+    assert client.post(url, {**payload, "seller_id": setup_seller.pk, "code": "0427"}, format="json").status_code == 400
     assert not Sale.objects.exists()
 
-    valid_payload = {**payload, "password": "colleague-pass"}
+    valid_payload = {**payload, "code": "0427"}
     response = client.post(url, valid_payload, format="json")
     assert response.status_code == 201
     assert response.data["seller"] == seller.pk
-    assert "password" not in response.data
+    assert "code" not in response.data
     sale = Sale.objects.get()
     assert sale.seller_id == seller.pk
     assert sale.history.get(history_type="+").history_user_id == seller.pk
@@ -151,28 +156,31 @@ def test_checkout_lists_eligible_sellers_and_records_the_selected_seller():
     retry = client.post(url, valid_payload, format="json")
     assert retry.status_code == 201
     assert retry.data["id"] == response.data["id"]
-    other_seller = {**payload, "seller_id": session_user.pk, "password": "securepass123"}
+    assert authenticated_client(setup_seller).put("/api/account/sale-code/", {"code": "5193"}, format="json").status_code == 204
+    other_seller = {**payload, "seller_id": setup_seller.pk, "code": "5193"}
     assert client.post(url, other_seller, format="json").status_code == 409
     assert Sale.objects.count() == 1
     assert StockBalance.objects.get(store=store, product=product).quantity == Decimal("2.000")
 
 
-def test_checkout_limits_failed_password_attempts():
+def test_checkout_limits_failed_code_attempts():
     user = create_user()
     store, product = create_store_setup(user)
-    client = authenticated_client(user)
+    register = User.objects.create_user(email="caisse@example.com", password="securepass123", is_cash_register=True)
+    client = authenticated_client(register)
     url = "/api/sales/checkout/"
     caches["checkout"].clear()
+    assert authenticated_client(user).put("/api/account/sale-code/", {"code": "0427"}, format="json").status_code == 204
     payload = {
         "store": store.pk,
         "lines": [{"product": product.pk, "quantity": "1"}],
         "idempotency_key": "checkout-throttled",
         "seller_id": user.pk,
-        "password": "incorrect",
+        "code": "4321",
     }
     for _ in range(5):
         assert client.post(url, payload, format="json").status_code == 400
-    response = client.post(url, {**payload, "password": "securepass123"}, format="json")
+    response = client.post(url, {**payload, "code": "0427"}, format="json")
     assert response.status_code == 429
     assert not Sale.objects.exists()
     caches["checkout"].clear()

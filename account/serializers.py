@@ -294,6 +294,18 @@ class ProfileGETSerializer(serializers.ModelSerializer):
     avatar_cropped = serializers.CharField(source="get_absolute_avatar_cropped_img")
     gender = serializers.SerializerMethodField()
     date_joined = serializers.DateTimeField(format="%d/%m/%Y")
+    can_set_sale_code = serializers.SerializerMethodField()
+    has_sale_code = serializers.SerializerMethodField()
+
+    @staticmethod
+    def get_can_set_sale_code(instance):
+        from store.permissions import seller_memberships
+
+        return seller_memberships().filter(user=instance).exists()
+
+    @staticmethod
+    def get_has_sale_code(instance):
+        return hasattr(instance, "sale_code")
 
     @staticmethod
     def get_gender(instance):
@@ -323,7 +335,16 @@ class ProfileGETSerializer(serializers.ModelSerializer):
             "can_create_promotion",
             "can_wholesale_sale",
             "pointage_only",
+            "can_set_sale_code",
+            "has_sale_code",
         ]
+
+
+class SaleCodeSerializer(serializers.Serializer):
+    code = serializers.RegexField(
+        r"\A[0-9]{4}\Z", trim_whitespace=False, write_only=True,
+        error_messages={"invalid": "Saisissez un code de vente à 4 chiffres."},
+    )
 
 
 class ProfilePutSerializer(serializers.ModelSerializer):

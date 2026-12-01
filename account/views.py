@@ -12,26 +12,36 @@ from celery import current_app
 from dj_rest_auth.views import LoginView as Dj_rest_login
 from dj_rest_auth.views import LogoutView as Dj_rest_logout
 from django.conf import settings
+from django.contrib.auth.signals import user_logged_in
 from django.core.exceptions import (
     SuspiciousFileOperation,
     ValidationError as DjangoValidationError,
 )
 from django.core.validators import validate_email
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import Http404
 from django.template.loader import render_to_string
 from django.utils.translation import gettext_lazy as _
 from rest_framework import permissions, status
-from rest_framework.exceptions import ValidationError
+from django.views.decorators.debug import sensitive_variables
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from gestion_magasin_backend.utils import CustomPagination
 from .filters import UsersFilter
-from .models import CustomUser
+from .models import CustomUser, SellerSaleCode
+from .register import (
+    REGISTER_SESSION_PREFIX,
+    refresh_register_session,
+    revoke_register_session,
+    sale_code_hash,
+    start_register_session,
+)
 from .serializers import (
     PasswordResetSerializer,
+    SaleCodeSerializer,
     ChangePasswordSerializer,
     UserEmailSerializer,
     CreateAccountSerializer,
@@ -82,9 +92,26 @@ class LoginView(Dj_rest_login):
     throttle_scope = "login"
 
     def login(self):
-        return super(LoginView, self).login()
+        self.user = self.serializer.validated_data["user"]
+        if self.request.data.get("check_only") is True or self.user.is_cash_register:
+            return
+        super().login()
 
     def get_response(self):
+        if self.request.data.get("check_only") is True:
+            return Response(status=status.HTTP_200_OK)
+        if self.user.is_cash_register:
+            user_logged_in.send(sender=type(self.user), request=self.request, user=self.user)
+            return Response({
+                **start_register_session(self.user),
+                "user": {
+                    "pk": self.user.pk,
+                    "email": self.user.email,
+                    "first_name": self.user.first_name,
+                    "last_name": self.user.last_name,
+                    "is_cash_register": True,
+                },
+            }, headers={"Cache-Control": "no-store"})
         response = super().get_response()
         # dj-rest-auth strips the refresh token from the JSON body when
         # JWT_AUTH_HTTPONLY is True.  The NextAuth frontend needs it in the
@@ -116,7 +143,12 @@ class TokenRefreshView(APIView):
 
     permission_classes = (permissions.AllowAny,)
 
+    @sensitive_variables()
     def post(self, request, *args, **kwargs):
+        refresh_secret = request.data.get("refresh")
+        if isinstance(refresh_secret, str) and refresh_secret.startswith(REGISTER_SESSION_PREFIX):
+            return Response(refresh_register_session(refresh_secret), headers={"Cache-Control": "no-store"})
+
         from dj_rest_auth.jwt_auth import CookieTokenRefreshSerializer, set_jwt_cookies
         from rest_framework_simplejwt.settings import (
             api_settings as jwt_settings,
@@ -149,6 +181,39 @@ class TokenRefreshView(APIView):
         response = Response(data, status=status.HTTP_200_OK)
         set_jwt_cookies(response, access, refresh or "")
         return response
+
+
+class CashRegisterLogoutView(APIView):
+    authentication_classes = ()
+    permission_classes = (permissions.AllowAny,)
+
+    @staticmethod
+    @sensitive_variables()
+    def post(request):
+        revoke_register_session(request.data.get("refresh"))
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SellerSaleCodeView(APIView):
+    permission_classes = (permissions.IsAuthenticated,)
+
+    @staticmethod
+    @sensitive_variables()
+    def put(request):
+        from store.permissions import seller_memberships
+
+        if request.user.default_password_set or not seller_memberships().filter(user=request.user).exists():
+            raise PermissionDenied("Ce compte ne peut pas configurer de code de vente.")
+        serializer = SaleCodeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            SellerSaleCode.objects.update_or_create(
+                seller=request.user,
+                defaults={"code_hash": sale_code_hash(serializer.validated_data["code"])},
+            )
+        except IntegrityError:
+            raise ValidationError({"code": ["Ce code est indisponible. Choisissez un autre code."]}) from None
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PasswordChangeView(APIView):
@@ -415,7 +480,7 @@ class ProfileView(APIView):
 
     def get(self, request, *args, **kwargs):
         try:
-            user = CustomUser.objects.get(pk=request.user.pk)
+            user = CustomUser.objects.select_related("sale_code").get(pk=request.user.pk)
             user_serializer = ProfileGETSerializer(user)
             user_data = {
                 **user_serializer.data,

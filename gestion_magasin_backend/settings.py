@@ -169,7 +169,7 @@ AUTHENTICATION_BACKENDS = [
 SITE_ID = 1
 
 REST_FRAMEWORK = dict(
-    DEFAULT_AUTHENTICATION_CLASSES=("dj_rest_auth.jwt_auth.JWTAuthentication",),
+    DEFAULT_AUTHENTICATION_CLASSES=("account.register.RegisterJWTAuthentication",),
     DEFAULT_FILTER_BACKENDS=["django_filters.rest_framework.DjangoFilterBackend"],
     DEFAULT_PERMISSION_CLASSES=("rest_framework.permissions.IsAuthenticated",),
     DEFAULT_PAGINATION_CLASS="rest_framework.pagination.PageNumberPagination",

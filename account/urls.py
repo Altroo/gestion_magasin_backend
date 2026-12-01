@@ -4,6 +4,8 @@ from rest_framework_simplejwt.views import TokenVerifyView
 from .views import (
     LoginView,
     LogoutView,
+    CashRegisterLogoutView,
+    SellerSaleCodeView,
     TokenRefreshView,
     PasswordResetView,
     PasswordChangeView,
@@ -23,6 +25,8 @@ urlpatterns = [
     path("login/", LoginView.as_view(), name="login"),
     # POST : Logout
     path("logout/", LogoutView.as_view(), name="logout"),
+    path("cash-register/logout/", CashRegisterLogoutView.as_view(), name="cash-register-logout"),
+    path("sale-code/", SellerSaleCodeView.as_view(), name="sale-code"),
     # GET : Check if email already exists
     path("check_email/", CheckEmailView.as_view(), name="check_email"),
     # PUT : Password change

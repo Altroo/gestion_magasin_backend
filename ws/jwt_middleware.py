@@ -5,14 +5,12 @@ from urllib.parse import parse_qs
 from channels.auth import AuthMiddlewareStack
 from channels.db import database_sync_to_async
 from channels.middleware import BaseMiddleware
-from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.db import close_old_connections
-from jwt import decode as jwt_decode
+from rest_framework.exceptions import AuthenticationFailed, NotAuthenticated
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
-from rest_framework_simplejwt.tokens import UntypedToken
 
-from account.models import CustomUser
+from account.register import RegisterJWTAuthentication
 
 
 class _AwaitableUser:
@@ -58,8 +56,8 @@ class SimpleJwtTokenAuthMiddleware(BaseMiddleware):
         self.inner = inner
 
     @database_sync_to_async
-    def get_user_from_token(self, user_id):
-        return CustomUser.objects.get(pk=user_id)
+    def get_user_from_token(self, validated_token):
+        return RegisterJWTAuthentication().get_user(validated_token)
 
     async def __call__(self, scope, receive, send):
         # Close old database connections to prevent
@@ -79,17 +77,9 @@ class SimpleJwtTokenAuthMiddleware(BaseMiddleware):
             return None
 
         try:
-            UntypedToken(token)  # type: ignore[arg-type]
-        except (InvalidToken, TokenError):
-            scope["user"] = _AwaitableUser(AnonymousUser())  # type: ignore[arg-type]
-            await self._reject_connection(send)
-            return None
-
-        try:
-            decoded_data = jwt_decode(token, settings.SECRET_KEY, algorithms=["HS256"])
-            user = self.get_user_from_token(decoded_data["user_id"])  # type: ignore[arg-type]
-            scope["user"] = _AwaitableUser(user)  # type: ignore[arg-type]
-        except (KeyError, CustomUser.DoesNotExist, jwt_decode.DecodeError):
+            validated_token = RegisterJWTAuthentication().get_validated_token(token)
+            scope["user"] = _AwaitableUser(await self.get_user_from_token(validated_token))
+        except (InvalidToken, TokenError, AuthenticationFailed, NotAuthenticated):
             scope["user"] = _AwaitableUser(AnonymousUser())  # type: ignore[arg-type]
             await self._reject_connection(send)
             return None

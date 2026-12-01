@@ -1,13 +1,12 @@
 from decimal import Decimal
 
-from django.contrib.auth import get_user_model
-from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
 from django.core.cache import caches
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, Sum
 from django.http import Http404
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.debug import sensitive_variables
 from rest_framework import permissions, status
@@ -15,6 +14,7 @@ from rest_framework.exceptions import Throttled, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from account.register import sale_code_hash
 from catalog.models import Product
 from gestion_magasin_backend.utils import CustomPagination, split_csv_query_value
 from sales.filters import CustomerFilter, PaymentModeFilter, PromotionFilter, SaleFilter
@@ -38,6 +38,7 @@ from store.permissions import (
     MANAGEMENT_ROLES,
     WRITE_ROLES,
     get_store_from_request,
+    seller_memberships,
     user_has_store_access,
     user_has_store_role,
     user_store_ids,
@@ -617,42 +618,30 @@ class SaleListCreateView(APIView):
         return Response(SaleSerializer(sale).data, status=status.HTTP_201_CREATED)
 
 
-def _checkout_sellers(user, store):
-    members = Q(
-        store_memberships__store=store,
-        store_memberships__is_active=True,
-        store_memberships__role__code__in=WRITE_ROLES,
-    ) & (Q(store_memberships__role__code=Role.Codes.VENDEUR) | Q(can_create=True))
-    if user.is_staff:
-        members |= Q(pk=user.pk)
-    return (
-        get_user_model().objects.filter(members, is_active=True, pointage_only=False)
-        .exclude(password__startswith=UNUSABLE_PASSWORD_PREFIX)
-        .exclude(password="")
-        .distinct()
-    )
+def _checkout_sellers(store):
+    return seller_memberships().filter(store=store).select_related("user__sale_code")
 
 
 def _checkout_store(request):
-    if request.user.pointage_only:
-        raise PermissionDenied("Ce compte n’a pas accès à la caisse.")
+    if not request.user.is_cash_register:
+        raise PermissionDenied("Connectez-vous avec le compte caisse pour enregistrer une vente.")
     return get_store_from_request(request, roles=WRITE_ROLES)
 
 
-@sensitive_variables("password")
-def _verify_checkout_password(user, seller, password):
+@sensitive_variables("code")
+def _verify_checkout_code(seller, code):
     attempts = caches["checkout"]
-    key = f"password-attempts:{user.pk}"
-    attempts.add(key, 0, timeout=60)
+    key = f"sale-code-attempts:{seller.pk}"
+    attempts.add(key, 0, timeout=900)
     try:
         count = attempts.incr(key)
     except ValueError:
-        attempts.add(key, 0, timeout=60)
+        attempts.add(key, 0, timeout=900)
         count = attempts.incr(key)
     if count > 5:
         raise Throttled()
-    if not seller.check_password(password):
-        raise ValidationError({"password": ["Mot de passe incorrect."]})
+    if not constant_time_compare(seller.sale_code.code_hash, sale_code_hash(code)):
+        raise ValidationError({"code": ["Code de vente incorrect."]})
     try:
         attempts.decr(key)
     except ValueError:
@@ -665,8 +654,11 @@ class CheckoutSaleView(APIView):
     @staticmethod
     def get(request, *args, **kwargs):
         store = _checkout_store(request)
-        sellers = _checkout_sellers(request.user, store).order_by("first_name", "last_name", "email")
-        return Response([{"id": seller.pk, "name": str(seller)} for seller in sellers])
+        memberships = _checkout_sellers(store).order_by("user__first_name", "user__last_name", "user__email")
+        return Response([
+            {"id": entry.user_id, "name": str(entry.user), "has_sale_code": hasattr(entry.user, "sale_code")}
+            for entry in memberships
+        ])
 
     @staticmethod
     @sensitive_variables()
@@ -677,13 +669,14 @@ class CheckoutSaleView(APIView):
         data = serializer.validated_data
         if data["store"] != store.pk:
             raise ValidationError({"store": ["Magasin invalide."]})
-        seller = _checkout_sellers(request.user, store).filter(pk=data.pop("seller_id")).first()
-        if seller is None:
+        membership = _checkout_sellers(store).filter(user_id=data.pop("seller_id")).first()
+        if membership is None:
             raise PermissionDenied("Ce vendeur n’est pas autorisé pour ce magasin.")
-
-        _ensure_wholesale_sale_permission(request.user, data["sale_type"], store)
+        seller = membership.user
+        if not hasattr(seller, "sale_code"):
+            raise ValidationError({"code": ["Ce vendeur doit configurer son code de vente depuis son compte personnel."]})
         _ensure_wholesale_sale_permission(seller, data["sale_type"], store)
-        _verify_checkout_password(request.user, seller, data.pop("password"))
+        _verify_checkout_code(seller, data.pop("code"))
         try:
             sale = create_sale(store=store, user=seller, validated_data=data)
         except IntegrityError:

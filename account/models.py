@@ -137,6 +137,7 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     )
     can_wholesale_sale = models.BooleanField(_("Vente en gros"), default=False)
     pointage_only = models.BooleanField(_("Pointage uniquement"), default=False)
+    is_cash_register = models.BooleanField(_("Compte caisse"), default=False, editable=False)
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []
 
@@ -166,6 +167,18 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         verbose_name = _("Utilisateur")
         verbose_name_plural = _("Utilisateurs")
         ordering = ("-date_joined",)
+        constraints = [
+            models.UniqueConstraint(
+                fields=("is_cash_register",),
+                condition=models.Q(is_cash_register=True),
+                name="single_cash_register_account",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(is_cash_register=False)
+                | models.Q(is_staff=False, is_superuser=False, pointage_only=False, sso_subject__isnull=True),
+                name="cash_register_account_has_no_admin_or_sso_access",
+            ),
+        ]
 
     def save_image(self, file_name, image):
         if not isinstance(image, BytesIO):
@@ -173,3 +186,16 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         getattr(self, file_name).save(
             f"{str(uuid4())}.webp", ContentFile(image.getvalue()), save=True
         )
+
+
+class CashRegisterSession(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    user = models.ForeignKey(CustomUser, on_delete=models.CASCADE)
+    secret_hash = models.CharField(max_length=64, unique=True)
+    password_fingerprint = models.CharField(max_length=64)
+    date_created = models.DateTimeField(auto_now_add=True)
+
+
+class SellerSaleCode(models.Model):
+    seller = models.OneToOneField(CustomUser, on_delete=models.CASCADE, related_name="sale_code")
+    code_hash = models.CharField(max_length=64, unique=True)

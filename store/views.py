@@ -218,9 +218,12 @@ class MyStoresView(APIView):
 
     @staticmethod
     def get(request, *args, **kwargs):
-        if request.user.is_staff or request.user.pointage_only:
-            direction_role = Role.objects.get(code=Role.Codes.DIRECTION)
-            stores = Store.objects.filter(is_active=True).order_by("name")
+        if request.user.is_cash_register or request.user.is_staff or request.user.pointage_only:
+            from store.permissions import cash_register_stores
+
+            register = request.user.is_cash_register
+            role = Role.objects.get(code=Role.Codes.VENDEUR if register else Role.Codes.DIRECTION)
+            stores = (cash_register_stores() if register else Store.objects.filter(is_active=True)).order_by("name")
             return Response(
                 [
                     {
@@ -228,7 +231,7 @@ class MyStoresView(APIView):
                         "store": StoreSerializer(
                             store, context={"request": request}
                         ).data,
-                        "role": RoleSerializer(direction_role).data,
+                        "role": RoleSerializer(role).data,
                         "is_active": True,
                     }
                     for store in stores
