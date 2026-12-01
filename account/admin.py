@@ -13,6 +13,10 @@ class CustomUserAdmin(UserAdmin):
     form = CustomAuthShopChangeForm
     model = CustomUser
     readonly_fields = ("date_updated", "is_cash_register")
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(is_cashier_profile=False)
+
     list_display = (
         "id",
         "email",

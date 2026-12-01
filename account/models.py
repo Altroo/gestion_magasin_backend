@@ -138,6 +138,8 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     can_wholesale_sale = models.BooleanField(_("Vente en gros"), default=False)
     pointage_only = models.BooleanField(_("Pointage uniquement"), default=False)
     is_cash_register = models.BooleanField(_("Compte caisse"), default=False, editable=False)
+    is_cashier_profile = models.BooleanField(_("Profil caissier"), default=False, editable=False)
+    cashier_name = models.CharField(_("Nom caissier"), max_length=100, blank=True, editable=False)
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []
 
@@ -148,8 +150,14 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     )
 
     def __str__(self):
+        if self.is_cashier_profile:
+            return self.cashier_name
         full_name = "{} {}".format(self.first_name, self.last_name).strip()
         return full_name if full_name else self.email
+
+    @property
+    def sales_display_name(self):
+        return str(self) if self.is_cashier_profile else self.email
 
     @property
     def get_absolute_avatar_img(self):
@@ -177,6 +185,13 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
                 condition=models.Q(is_cash_register=False)
                 | models.Q(is_staff=False, is_superuser=False, pointage_only=False, sso_subject__isnull=True),
                 name="cash_register_account_has_no_admin_or_sso_access",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(is_cashier_profile=False) | models.Q(
+                    is_cash_register=False, is_staff=False, is_superuser=False,
+                    pointage_only=False, sso_subject__isnull=True, password__startswith="!",
+                ),
+                name="cashier_profile_has_no_login_credentials",
             ),
         ]
 

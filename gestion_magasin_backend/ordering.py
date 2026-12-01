@@ -41,6 +41,7 @@ def fields_for(queryset, field, params):
             "sales.sale": {
                 **direct("date_created payment_status status total"),
                 "seller_email": F("seller__email"),
+                "seller_label": F("seller_label"),
                 "payment_mode_name": F("payment_mode__name"),
             },
             "finance.expense": {

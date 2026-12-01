@@ -1,11 +1,15 @@
 from decimal import Decimal
+import re
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import caches
+from django.core import mail
 from rest_framework import status
 from rest_framework.test import APIClient
 
+from account.models import SellerSaleCode
+from account.register import sale_code_hash, start_register_session
 from catalog.models import Category, Product
 from notification.models import Notification
 from notification.tasks import notify_low_stock_if_needed
@@ -183,6 +187,86 @@ def test_checkout_limits_failed_code_attempts():
     response = client.post(url, {**payload, "code": "0427"}, format="json")
     assert response.status_code == 429
     assert not Sale.objects.exists()
+    caches["checkout"].clear()
+
+
+def test_register_emails_unique_cashier_codes_and_attributes_each_sale():
+    store, product = create_store_setup(create_user())
+    register = User.objects.create_user("caisse@example.com", "register-password", is_cash_register=True)
+    client = APIClient()
+    session = start_register_session(register)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {session['access']}")
+    caches["checkout"].clear()
+    list_url = f"/api/sales/cashiers/?store={store.pk}"
+    unlock_url = "/api/sales/cashiers/unlock/"
+
+    assert session["refresh_expiration"] is None
+    assert client.post(unlock_url, {"password": "wrong"}, format="json").status_code == 400
+    unlocked = client.post(unlock_url, {"password": "register-password"}, format="json")
+    assert unlocked.status_code == 200
+    token = unlocked.data["management_token"]
+    second_session = start_register_session(register)
+    other_browser = APIClient()
+    other_browser.credentials(HTTP_AUTHORIZATION=f"Bearer {second_session['access']}")
+
+    codes = []
+    for name, email in (("Amal Benali", "amal@example.test"), ("Imane Idrissi", "imane@example.test")):
+        form = {"name": name, "email": email, "management_token": token}
+        assert other_browser.post(list_url, form, format="json").status_code == 403
+        response = client.post(list_url, form, format="json")
+        assert response.status_code == 201
+        assert response.data == {"id": response.data["id"], "name": name, "email": email, "has_sale_code": True}
+        cashier = User.objects.get(pk=response.data["id"])
+        assert not cashier.has_usable_password()
+        delivered = mail.outbox[-1]
+        assert delivered.to == [email]
+        code = re.search(r"\b[0-9]{4}\b", delivered.body).group()
+        codes.append(code)
+        assert SellerSaleCode.objects.get(seller=cashier).code_hash == sale_code_hash(code)
+        assert response.data in client.get(list_url).data
+
+        checkout = client.post("/api/sales/checkout/", {
+            "store": store.pk,
+            "lines": [{"product": product.pk, "quantity": "1"}],
+            "idempotency_key": f"cashier-sale-{cashier.pk}",
+            "code": code,
+        }, format="json")
+        assert checkout.status_code == 201
+        assert checkout.data["seller_label"] == name
+        sale = Sale.objects.get(pk=checkout.data["id"])
+        assert sale.seller_id == cashier.pk
+        assert sale.history.get(history_type="+").history_user_id == cashier.pk
+        assert StockMovement.objects.get(source_id=sale.pk).created_by_id == cashier.pk
+
+    assert len(set(codes)) == 2
+    listing = authenticated_client(User.objects.get(email="seller@example.com"))
+    response = listing.get("/api/sales/", {"store": store.pk, "seller_label__icontains": "Amal", "ordering": "seller_label"})
+    assert response.status_code == 200
+    assert [sale["seller_label"] for sale in response.data["results"]] == ["Amal Benali"]
+    caches["checkout"].clear()
+
+
+def test_cashier_creation_rolls_back_if_email_fails(monkeypatch):
+    store, _ = create_store_setup(create_user())
+    register = User.objects.create_user("caisse@example.com", "register-password", is_cash_register=True)
+    client = APIClient()
+    session = start_register_session(register)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {session['access']}")
+    caches["checkout"].clear()
+    token = client.post("/api/sales/cashiers/unlock/", {"password": "register-password"}, format="json").data["management_token"]
+
+    def unavailable(*args, **kwargs):
+        raise OSError("Mail unavailable")
+
+    monkeypatch.setattr("sales.cashiers.EmailMessage.send", unavailable)
+    response = client.post(f"/api/sales/cashiers/?store={store.pk}", {
+        "name": "Cashier",
+        "email": "cashier@example.test",
+        "management_token": token,
+    }, format="json")
+    assert response.status_code == 503
+    assert not User.objects.filter(email="cashier@example.test").exists()
+    assert not SellerSaleCode.objects.exists()
     caches["checkout"].clear()
 
 

@@ -59,6 +59,8 @@ def revoke_register_session(secret):
 class RegisterJWTAuthentication(JWTAuthentication):
     def get_user(self, validated_token):
         user = super().get_user(validated_token)
+        if user.is_cashier_profile:
+            raise NotAuthenticated("Ce profil caissier utilise uniquement un code de vente.")
         session_id = validated_token.get(REGISTER_SESSION_CLAIM)
         if not user.is_cash_register and not session_id:
             return user

@@ -93,6 +93,8 @@ class LoginView(Dj_rest_login):
 
     def login(self):
         self.user = self.serializer.validated_data["user"]
+        if self.user.is_cashier_profile:
+            raise PermissionDenied("Ce profil caissier utilise uniquement un code de vente.")
         if self.request.data.get("check_only") is True or self.user.is_cash_register:
             return
         super().login()
@@ -270,7 +272,7 @@ class PasswordResetView(APIView):
         code = kwargs.get("code")
 
         try:
-            user = CustomUser.objects.get(email=email)
+            user = CustomUser.objects.get(email=email, is_cashier_profile=False)
             stored_code = user.password_reset_code or ""
             if (
                 code is not None
@@ -308,7 +310,7 @@ class PasswordResetView(APIView):
             raise ValidationError({"email": [_("Enter a valid email address.")]})
         code = request.data.get("code")
         try:
-            user = CustomUser.objects.get(email=email)
+            user = CustomUser.objects.get(email=email, is_cashier_profile=False)
             stored_code = user.password_reset_code or ""
             if (
                 code is not None
@@ -402,7 +404,7 @@ class SendPasswordResetView(APIView):
             )
 
         try:
-            user = CustomUser.objects.get(email=email)
+            user = CustomUser.objects.get(email=email, is_cashier_profile=False)
             if user.email is not None:
                 serializer = UserEmailSerializer(data=request.data)
                 if serializer.is_valid():
@@ -529,7 +531,7 @@ class UsersListCreateView(APIView):
     def get(request, *args, **kwargs):
         pagination = request.query_params.get("pagination", "false").lower() == "true"
         queryset = (
-            CustomUser.objects.all()
+            CustomUser.objects.filter(is_cashier_profile=False)
             .exclude(pk=request.user.pk)
             .prefetch_related("store_memberships__store", "store_memberships__role")
         )
@@ -587,7 +589,7 @@ class UserDetailEditDeleteView(APIView):
     @staticmethod
     def get_object(pk):
         try:
-            user = CustomUser.objects.get(pk=pk)
+            user = CustomUser.objects.get(pk=pk, is_cashier_profile=False)
         except CustomUser.DoesNotExist:
             raise Http404(_("Aucune utilisateur ne correspond à la requête."))
         return user
@@ -600,7 +602,7 @@ class UserDetailEditDeleteView(APIView):
             CustomUser.objects.prefetch_related(
                 "store_memberships__store", "store_memberships__role"
             )
-            .filter(pk=pk)
+            .filter(pk=pk, is_cashier_profile=False)
             .first()
         )
         if not user:
@@ -665,7 +667,8 @@ class BulkDeleteUsersView(APIView):
                 {"ids": _("Vous ne pouvez pas supprimer votre propre utilisateur.")}
             )
 
-        users = list(CustomUser.objects.filter(pk__in=ids))
+        queryset = CustomUser.objects.filter(pk__in=ids, is_cashier_profile=False)
+        users = list(queryset)
         if len(users) != len(ids):
             raise Http404(_("Certains utilisateurs sont introuvables."))
 
@@ -681,6 +684,6 @@ class BulkDeleteUsersView(APIView):
                         remove(media_path)
                     except (ValueError, SuspiciousFileOperation, FileNotFoundError):
                         pass
-            CustomUser.objects.filter(pk__in=ids).delete()
+            queryset.delete()
 
         return Response(status=status.HTTP_204_NO_CONTENT)

@@ -33,7 +33,7 @@ class SSOCredentialCheckView(APIView):
         if not email or not isinstance(password, str):
             raise ValidationError({"credentials": ["Email et mot de passe requis."]})
 
-        user = CustomUser.objects.filter(email=email, is_active=True, is_cash_register=False).first()
+        user = CustomUser.objects.filter(email=email, is_active=True, is_cash_register=False, is_cashier_profile=False).first()
         if user is None or not user.check_password(password):
             return Response({"valid": False}, status=status.HTTP_200_OK)
 
@@ -88,7 +88,7 @@ class SSOExchangeView(APIView):
             user = CustomUser.objects.filter(sso_subject=sso_subject).first()
             if user is None:
                 user = CustomUser.objects.filter(email=email).first()
-            if user and user.is_cash_register:
+            if user and (user.is_cash_register or user.is_cashier_profile):
                 raise PermissionDenied("Ce compte est réservé à la caisse.")
             if user is None:
                 user = CustomUser(email=email, is_active=True)

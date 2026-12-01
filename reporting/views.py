@@ -382,7 +382,7 @@ def _queryset_for_export(kind, request):
                     item.pk,
                     item.store.name,
                     item.date_created.date(),
-                    item.seller.email if item.seller else "",
+                    item.seller.sales_display_name if item.seller else "",
                     item.customer.full_name if item.customer else "",
                     item.status,
                     item.total,
@@ -1055,7 +1055,7 @@ class ActivityHistoryView(APIView):
                         "history_type": row.history_type,
                         "history_date": row.history_date,
                         "history_user": (
-                            row.history_user.email if row.history_user else ""
+                            row.history_user.sales_display_name if row.history_user else ""
                         ),
                         "label": (
                             str(row.instance) if hasattr(row, "instance") else str(row)

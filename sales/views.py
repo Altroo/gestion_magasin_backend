@@ -6,7 +6,6 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, Sum
 from django.http import Http404
 from django.utils import timezone
-from django.utils.crypto import constant_time_compare
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.debug import sensitive_variables
 from rest_framework import permissions, status
@@ -14,7 +13,7 @@ from rest_framework.exceptions import Throttled, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from account.register import sale_code_hash
+from account.register import REGISTER_SESSION_CLAIM, sale_code_hash
 from catalog.models import Product
 from gestion_magasin_backend.utils import CustomPagination, split_csv_query_value
 from sales.filters import CustomerFilter, PaymentModeFilter, PromotionFilter, SaleFilter
@@ -629,9 +628,19 @@ def _checkout_store(request):
 
 
 @sensitive_variables("code")
-def _verify_checkout_code(seller, code):
+def _checkout_seller(request, store, code, seller_id):
+    eligible = _checkout_sellers(store)
+    if seller_id is not None:
+        # Old register clients still identify a seller explicitly during rollout.
+        eligible = eligible.filter(user_id=seller_id)
+        membership = eligible.first()
+        if membership is None:
+            raise PermissionDenied("Ce vendeur n’est pas autorisé pour ce magasin.")
+        if not hasattr(membership.user, "sale_code"):
+            raise ValidationError({"code": ["Ce vendeur doit configurer son code de vente."]})
     attempts = caches["checkout"]
-    key = f"sale-code-attempts:{seller.pk}"
+    session = request.auth.get(REGISTER_SESSION_CLAIM) if request.auth else None
+    key = f"checkout-pin-attempts:{session or request.user.pk}"
     attempts.add(key, 0, timeout=900)
     try:
         count = attempts.incr(key)
@@ -640,12 +649,14 @@ def _verify_checkout_code(seller, code):
         count = attempts.incr(key)
     if count > 5:
         raise Throttled()
-    if not constant_time_compare(seller.sale_code.code_hash, sale_code_hash(code)):
-        raise ValidationError({"code": ["Code de vente incorrect."]})
+    membership = eligible.filter(user__sale_code__code_hash=sale_code_hash(code)).first()
+    if membership is None:
+        raise ValidationError({"code": ["Code de vente incorrect pour ce magasin."]})
     try:
         attempts.decr(key)
     except ValueError:
         pass
+    return membership.user
 
 
 class CheckoutSaleView(APIView):
@@ -669,14 +680,8 @@ class CheckoutSaleView(APIView):
         data = serializer.validated_data
         if data["store"] != store.pk:
             raise ValidationError({"store": ["Magasin invalide."]})
-        membership = _checkout_sellers(store).filter(user_id=data.pop("seller_id")).first()
-        if membership is None:
-            raise PermissionDenied("Ce vendeur n’est pas autorisé pour ce magasin.")
-        seller = membership.user
-        if not hasattr(seller, "sale_code"):
-            raise ValidationError({"code": ["Ce vendeur doit configurer son code de vente depuis son compte personnel."]})
+        seller = _checkout_seller(request, store, data.pop("code"), data.pop("seller_id", None))
         _ensure_wholesale_sale_permission(seller, data["sale_type"], store)
-        _verify_checkout_code(seller, data.pop("code"))
         try:
             sale = create_sale(store=store, user=seller, validated_data=data)
         except IntegrityError:

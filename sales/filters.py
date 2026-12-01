@@ -1,4 +1,5 @@
 import django_filters
+from django.db.models import Case, CharField, F, When
 
 from gestion_magasin_backend.filter_utils import (
     BoolCSVInFilter,
@@ -91,6 +92,13 @@ class PromotionFilter(QueryParamAliasMixin, django_filters.FilterSet):
 
 
 class SaleFilter(QueryParamAliasMixin, django_filters.FilterSet):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.queryset = self.queryset.alias(seller_label=Case(
+            When(seller__is_cashier_profile=True, then=F("seller__cashier_name")),
+            default=F("seller__email"), output_field=CharField(),
+        ))
+
     filter_aliases = {
         "store": ("store", "store_id"),
         "payment_mode": ("payment_mode", "payment_mode_ids"),
@@ -99,7 +107,7 @@ class SaleFilter(QueryParamAliasMixin, django_filters.FilterSet):
     search = SearchFilter(
         fields=(
             "store__name",
-            "seller__email",
+            "seller_label",
             "customer__full_name",
             "lines__product__name",
             "lines__product__reference",
@@ -126,6 +134,10 @@ class SaleFilter(QueryParamAliasMixin, django_filters.FilterSet):
     seller_email__icontains = text_lookup_filter("seller__email", "icontains")
     seller_email__istartswith = text_lookup_filter("seller__email", "istartswith")
     seller_email__iendswith = text_lookup_filter("seller__email", "iendswith")
+    seller_label = text_lookup_filter("seller_label", "exact")
+    seller_label__icontains = text_lookup_filter("seller_label", "icontains")
+    seller_label__istartswith = text_lookup_filter("seller_label", "istartswith")
+    seller_label__iendswith = text_lookup_filter("seller_label", "iendswith")
     customer_name = text_lookup_filter("customer__full_name", "exact")
     customer_name__icontains = text_lookup_filter("customer__full_name", "icontains")
     customer_name__istartswith = text_lookup_filter(

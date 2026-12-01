@@ -166,6 +166,7 @@ class SalePromotionLineSerializer(serializers.ModelSerializer):
 class SaleSerializer(serializers.ModelSerializer):
     store_name = serializers.CharField(source="store.name", read_only=True)
     seller_email = serializers.CharField(source="seller.email", read_only=True)
+    seller_label = serializers.CharField(source="seller.sales_display_name", read_only=True, default=None)
     customer_name = serializers.CharField(source="customer.full_name", read_only=True)
     payment_mode_name = serializers.CharField(source="payment_mode.name", read_only=True)
     lines = SaleLineSerializer(many=True, read_only=True)
@@ -180,6 +181,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "stock_store",
             "seller",
             "seller_email",
+            "seller_label",
             "customer",
             "customer_name",
             "payment_mode",
@@ -277,7 +279,7 @@ class SaleCreateSerializer(serializers.Serializer):
 
 class CheckoutSaleSerializer(SaleCreateSerializer):
     store = serializers.IntegerField(min_value=1)
-    seller_id = serializers.IntegerField(min_value=1)
+    seller_id = serializers.IntegerField(min_value=1, required=False)
     code = serializers.RegexField(
         r"\A[0-9]{4}\Z", trim_whitespace=False, write_only=True,
         error_messages={"invalid": "Saisissez un code de vente à 4 chiffres."},
