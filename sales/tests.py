@@ -280,6 +280,52 @@ def test_cashier_creation_rolls_back_if_email_fails(monkeypatch):
     caches["checkout"].clear()
 
 
+def test_register_can_send_first_code_from_an_existing_cashier_row(monkeypatch):
+    cashier = create_user("cashier-row@example.test")
+    outsider = create_user("other-store@example.test")
+    store, product = create_store_setup(cashier)
+    register = User.objects.create_user("caisse@example.com", "register-password", is_cash_register=True)
+    client = APIClient()
+    session = start_register_session(register)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {session['access']}")
+    caches["checkout"].clear()
+    unlock = client.post("/api/sales/cashiers/unlock/", {"password": "register-password"}, format="json")
+    grant = {"management_token": unlock.data["management_token"]}
+    url = f"/api/sales/cashiers/{cashier.pk}/send-code/?store={store.pk}"
+
+    assert client.post(url, {"management_token": "invalid"}, format="json").status_code == 403
+    assert authenticated_client(cashier).post(url, grant, format="json").status_code == 403
+    outsider_url = f"/api/sales/cashiers/{outsider.pk}/send-code/?store={store.pk}"
+    assert client.post(outsider_url, grant, format="json").status_code == 404
+
+    def unavailable(*args, **kwargs):
+        raise OSError("Mail unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("sales.cashiers.EmailMessage.send", unavailable)
+        assert client.post(url, grant, format="json").status_code == 503
+    assert not SellerSaleCode.objects.filter(seller=cashier).exists()
+
+    response = client.post(url, grant, format="json")
+    assert response.status_code == 200
+    assert response.data["id"] == cashier.pk
+    assert response.data["has_sale_code"] is True
+    assert mail.outbox[-1].to == [cashier.email]
+    code = re.search(r"\b[0-9]{4}\b", mail.outbox[-1].body).group()
+    assert client.post(url, grant, format="json").status_code == 409
+    assert len(mail.outbox) == 1
+
+    checkout = client.post("/api/sales/checkout/", {
+        "store": store.pk,
+        "lines": [{"product": product.pk, "quantity": "1"}],
+        "idempotency_key": "existing-cashier-row-sale",
+        "code": code,
+    }, format="json")
+    assert checkout.status_code == 201
+    assert checkout.data["seller"] == cashier.pk
+    caches["checkout"].clear()
+
+
 def test_wholesale_sale_requires_user_permission():
     user = create_user("wholesale-denied@example.com")
     store, product = create_store_setup(user)

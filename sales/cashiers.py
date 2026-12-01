@@ -8,6 +8,7 @@ from django.core.mail import EmailMessage
 from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, F, Value, When
 from django.db.models.functions import Coalesce, Concat, Lower, NullIf, Trim
+from django.http import Http404
 from django.views.decorators.debug import sensitive_variables
 from rest_framework import permissions, serializers, status
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -33,6 +34,11 @@ class CashierEmailUnavailable(APIException):
     default_detail = "Impossible d’envoyer le code par e-mail. Réessayez dans un instant."
 
 
+class CashierCodeAlreadyAssigned(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "Ce caissier a déjà un code de vente."
+
+
 class CashierUnlockThrottle(UserRateThrottle):
     rate = "5/min"
     scope = "cashier_management_unlock"
@@ -43,10 +49,13 @@ class CashierUnlockSerializer(serializers.Serializer):
     password = serializers.CharField(write_only=True, max_length=4096, trim_whitespace=False)
 
 
-class CashierCreateSerializer(serializers.Serializer):
+class CashierManagementSerializer(serializers.Serializer):
+    management_token = serializers.CharField(write_only=True, max_length=512)
+
+
+class CashierCreateSerializer(CashierManagementSerializer):
     name = serializers.CharField(max_length=100)
     email = serializers.EmailField(max_length=254)
-    management_token = serializers.CharField(write_only=True, max_length=512)
 
 
 def _require_register(request):
@@ -186,3 +195,28 @@ class CashierListCreateView(APIView):
         code = _assign_code(user)
         _email_code(user, code)
         return Response(_cashier_data(user), status=status.HTTP_201_CREATED)
+
+
+class CashierSendCodeView(APIView):
+    permission_classes = (permissions.IsAuthenticated,)
+
+    @staticmethod
+    @sensitive_variables()
+    @transaction.atomic
+    def post(request, pk):
+        _require_register(request)
+        store = get_store_from_request(request, roles=WRITE_ROLES)
+        serializer = CashierManagementSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        _check_management_token(request, serializer.validated_data["management_token"])
+
+        members = seller_memberships().filter(store=store).values("user_id")
+        user = CustomUser.objects.select_for_update().filter(pk=pk, pk__in=members).first()
+        if user is None:
+            raise Http404("Ce caissier n’est plus disponible pour ce magasin.")
+        if SellerSaleCode.objects.filter(seller=user).exists():
+            raise CashierCodeAlreadyAssigned()
+
+        code = _assign_code(user)
+        _email_code(user, code)
+        return Response(_cashier_data(user))

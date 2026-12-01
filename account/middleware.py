@@ -58,6 +58,8 @@ class PointageOnlyAccessMiddleware:
     def _register_is_allowed(self, request):
         return (request.method, request.path) in self.register_paths or (
             request.method == "GET" and re.fullmatch(r"/api/stores/[0-9]+/logo/", request.path)
+        ) or (
+            request.method == "POST" and re.fullmatch(r"/api/sales/cashiers/[0-9]+/send-code/", request.path)
         )
 
     def _is_allowed(self, request):
