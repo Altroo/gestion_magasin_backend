@@ -21,7 +21,7 @@ from account.register import REGISTER_SESSION_CLAIM, sale_code_hash
 from gestion_magasin_backend.utils import CustomPagination
 from sales.filters import CashierFilter
 from store.models import Role, StoreMembership
-from store.permissions import WRITE_ROLES, get_store_from_request, seller_memberships
+from store.permissions import WRITE_ROLES, cash_register_stores, get_store_from_request, seller_memberships
 
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ class CashierUnlockSerializer(serializers.Serializer):
 
 
 class CashierManagementSerializer(serializers.Serializer):
-    management_token = serializers.CharField(write_only=True, max_length=512)
+    management_token = serializers.CharField(write_only=True, max_length=512, required=False)
 
 
 class CashierCreateSerializer(CashierManagementSerializer):
@@ -61,6 +61,16 @@ class CashierCreateSerializer(CashierManagementSerializer):
 def _require_register(request):
     if not request.user.is_cash_register:
         raise PermissionDenied("Connectez-vous avec le compte Caisse.")
+
+
+def _cashier_store(request):
+    user = request.user
+    if user.pointage_only or not (user.is_cash_register or user.is_staff):
+        raise PermissionDenied("Connectez-vous avec le compte Caisse ou un compte administrateur.")
+    store = get_store_from_request(request, roles=WRITE_ROLES)
+    if not cash_register_stores().filter(pk=store.pk).exists():
+        raise PermissionDenied("Ce magasin ne dispose pas de caisse.")
+    return store
 
 
 def _management_claims(request):
@@ -144,8 +154,7 @@ class CashierListCreateView(APIView):
 
     @staticmethod
     def get(request):
-        _require_register(request)
-        store = get_store_from_request(request, roles=WRITE_ROLES)
+        store = _cashier_store(request)
         memberships = seller_memberships().filter(store=store).select_related("user__sale_code").alias(
             cashier_list_name=Case(
                 When(user__is_cashier_profile=True, then=F("user__cashier_name")),
@@ -170,12 +179,12 @@ class CashierListCreateView(APIView):
     @sensitive_variables()
     @transaction.atomic
     def post(request):
-        _require_register(request)
-        store = get_store_from_request(request, roles=WRITE_ROLES)
+        store = _cashier_store(request)
         serializer = CashierCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        _check_management_token(request, data["management_token"])
+        if request.user.is_cash_register:
+            _check_management_token(request, data.get("management_token", ""))
 
         email = data["email"].lower()
         user = CustomUser.objects.select_for_update().filter(email__iexact=email).first()
@@ -204,11 +213,11 @@ class CashierSendCodeView(APIView):
     @sensitive_variables()
     @transaction.atomic
     def post(request, pk):
-        _require_register(request)
-        store = get_store_from_request(request, roles=WRITE_ROLES)
+        store = _cashier_store(request)
         serializer = CashierManagementSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        _check_management_token(request, serializer.validated_data["management_token"])
+        if request.user.is_cash_register:
+            _check_management_token(request, serializer.validated_data.get("management_token", ""))
 
         members = seller_memberships().filter(store=store).values("user_id")
         user = CustomUser.objects.select_for_update().filter(pk=pk, pk__in=members).first()

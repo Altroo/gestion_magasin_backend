@@ -7,6 +7,7 @@ from django.core.cache import caches
 from django.core import mail
 from rest_framework import status
 from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import AccessToken
 
 from account.models import SellerSaleCode
 from account.register import sale_code_hash, start_register_session
@@ -212,6 +213,7 @@ def test_register_emails_unique_cashier_codes_and_attributes_each_sale():
     codes = []
     for name, email in (("Amal Benali", "amal@example.test"), ("Imane Idrissi", "imane@example.test")):
         form = {"name": name, "email": email, "management_token": token}
+        assert client.post(list_url, {"name": name, "email": email}, format="json").status_code == 403
         assert other_browser.post(list_url, form, format="json").status_code == 403
         response = client.post(list_url, form, format="json")
         assert response.status_code == 201
@@ -293,6 +295,7 @@ def test_register_can_send_first_code_from_an_existing_cashier_row(monkeypatch):
     grant = {"management_token": unlock.data["management_token"]}
     url = f"/api/sales/cashiers/{cashier.pk}/send-code/?store={store.pk}"
 
+    assert client.post(url, {}, format="json").status_code == 403
     assert client.post(url, {"management_token": "invalid"}, format="json").status_code == 403
     assert authenticated_client(cashier).post(url, grant, format="json").status_code == 403
     outsider_url = f"/api/sales/cashiers/{outsider.pk}/send-code/?store={store.pk}"
@@ -324,6 +327,38 @@ def test_register_can_send_first_code_from_an_existing_cashier_row(monkeypatch):
     assert checkout.status_code == 201
     assert checkout.data["seller"] == cashier.pk
     caches["checkout"].clear()
+
+
+def test_admin_can_create_cashiers_and_send_existing_codes_with_own_session():
+    seller = create_user()
+    store, _ = create_store_setup(seller)
+    admin = User.objects.create_user("admin@example.test", "admin-password", is_staff=True)
+    client = APIClient()
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(admin)}")
+    list_url = f"/api/sales/cashiers/?store={store.pk}"
+    form = {"name": "Nora Idrissi", "email": "nora@example.test"}
+
+    regular = authenticated_client(seller)
+    assert regular.get(list_url).status_code == 403
+    assert regular.post(list_url, form, format="json").status_code == 403
+
+    global_stock = Store.objects.create(code="global-stock", name="Global stock", is_global_stock=True)
+    global_url = f"/api/sales/cashiers/?store={global_stock.pk}"
+    assert client.get(global_url).status_code == 403
+    assert client.post(global_url, form, format="json").status_code == 403
+    assert client.post("/api/sales/cashiers/unlock/", {}, format="json").status_code == 403
+
+    response = client.post(list_url, form, format="json")
+    assert response.status_code == 201
+    cashier = User.objects.get(pk=response.data["id"], is_cashier_profile=True)
+    assert not cashier.has_usable_password()
+    assert mail.outbox[-1].to == [cashier.email]
+    assert response.data in client.get(list_url).data
+
+    pending = client.post(f"/api/sales/cashiers/{seller.pk}/send-code/?store={store.pk}", {}, format="json")
+    assert pending.status_code == 200
+    assert pending.data["has_sale_code"] is True
+    assert mail.outbox[-1].to == [seller.email]
 
 
 def test_wholesale_sale_requires_user_permission():
