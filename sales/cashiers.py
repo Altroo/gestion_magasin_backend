@@ -6,6 +6,8 @@ from django.core import signing
 from django.core.cache import caches
 from django.core.mail import EmailMessage
 from django.db import IntegrityError, transaction
+from django.db.models import Case, CharField, F, Value, When
+from django.db.models.functions import Coalesce, Concat, Lower, NullIf, Trim
 from django.views.decorators.debug import sensitive_variables
 from rest_framework import permissions, serializers, status
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -15,6 +17,8 @@ from rest_framework.views import APIView
 
 from account.models import CustomUser, SellerSaleCode
 from account.register import REGISTER_SESSION_CLAIM, sale_code_hash
+from gestion_magasin_backend.utils import CustomPagination
+from sales.filters import CashierFilter
 from store.models import Role, StoreMembership
 from store.permissions import WRITE_ROLES, get_store_from_request, seller_memberships
 
@@ -133,9 +137,25 @@ class CashierListCreateView(APIView):
     def get(request):
         _require_register(request)
         store = get_store_from_request(request, roles=WRITE_ROLES)
-        memberships = seller_memberships().filter(store=store).select_related("user__sale_code")
-        memberships = memberships.order_by("user__cashier_name", "user__first_name", "user__last_name", "user__email")
-        return Response([_cashier_data(member.user) for member in memberships])
+        memberships = seller_memberships().filter(store=store).select_related("user__sale_code").alias(
+            cashier_list_name=Case(
+                When(user__is_cashier_profile=True, then=F("user__cashier_name")),
+                default=Coalesce(
+                    NullIf(Trim(Concat("user__first_name", Value(" "), "user__last_name")), Value("")),
+                    F("user__email"),
+                ),
+                output_field=CharField(),
+            ),
+            cashier_has_code=Case(
+                When(user__sale_code__isnull=False, then=Value(True)), default=Value(False),
+            ),
+        ).order_by(Lower("cashier_list_name"), "pk")
+        memberships = CashierFilter(request.query_params, queryset=memberships).qs
+        if "page" not in request.query_params:
+            return Response([_cashier_data(member.user) for member in memberships])
+        paginator = CustomPagination()
+        page = paginator.paginate_queryset(memberships, request)
+        return paginator.get_paginated_response([_cashier_data(member.user) for member in page])
 
     @staticmethod
     @sensitive_variables()

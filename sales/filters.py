@@ -12,6 +12,7 @@ from gestion_magasin_backend.filter_utils import (
     text_lookup_filter,
 )
 from sales.models import Customer, PaymentMode, Promotion, Sale
+from store.models import StoreMembership
 
 
 class CustomerFilter(QueryParamAliasMixin, django_filters.FilterSet):
@@ -88,6 +89,28 @@ class PromotionFilter(QueryParamAliasMixin, django_filters.FilterSet):
 
     class Meta:
         model = Promotion
+        fields = []
+
+
+class CashierFilter(django_filters.FilterSet):
+    search = SearchFilter(fields=("cashier_list_name", "user__email"))
+    name = text_lookup_filter("cashier_list_name", "iexact")
+    name__icontains = text_lookup_filter("cashier_list_name", "icontains")
+    name__istartswith = text_lookup_filter("cashier_list_name", "istartswith")
+    name__iendswith = text_lookup_filter("cashier_list_name", "iendswith")
+    name__isempty = django_filters.BooleanFilter(field_name="cashier_list_name", method="filter_empty")
+    email = text_lookup_filter("user__email", "iexact")
+    email__icontains = text_lookup_filter("user__email", "icontains")
+    email__istartswith = text_lookup_filter("user__email", "istartswith")
+    email__iendswith = text_lookup_filter("user__email", "iendswith")
+    email__isempty = django_filters.BooleanFilter(field_name="user__email", method="filter_empty")
+    has_sale_code = django_filters.BooleanFilter(field_name="cashier_has_code")
+
+    def filter_empty(self, queryset, name, value):
+        return queryset.filter(**{name: ""}) if value else queryset.exclude(**{name: ""})
+
+    class Meta:
+        model = StoreMembership
         fields = []
 
 

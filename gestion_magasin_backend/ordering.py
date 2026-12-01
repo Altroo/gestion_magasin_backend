@@ -87,6 +87,12 @@ def fields_for(queryset, field, params):
             },
         }
     )
+    if model == "store.storemembership" and "cashier_list_name" in queryset.query.annotations:
+        fields[model] = {
+            "name": F("cashier_list_name"),
+            "email": F("user__email"),
+            "has_sale_code": F("cashier_has_code"),
+        }
     if model == "stock.stockbalance":
         queryset = queryset.alias(
             _sort_minimum=Coalesce(

@@ -239,6 +239,16 @@ def test_register_emails_unique_cashier_codes_and_attributes_each_sale():
         assert StockMovement.objects.get(source_id=sale.pk).created_by_id == cashier.pk
 
     assert len(set(codes)) == 2
+    first_page = client.get(f"{list_url}&page=1&page_size=1&ordering=-name&has_sale_code=true")
+    assert first_page.status_code == 200
+    assert first_page.data["count"] == 2
+    assert first_page.data["results"][0]["name"] == "Imane Idrissi"
+    second_page = client.get(f"{list_url}&page=2&page_size=1&ordering=-name&has_sale_code=true")
+    assert second_page.data["results"][0]["name"] == "Amal Benali"
+    filtered = client.get(f"{list_url}&page=1&search=Benali&email__istartswith=amal")
+    assert [cashier["name"] for cashier in filtered.data["results"]] == ["Amal Benali"]
+    pending = client.get(f"{list_url}&page=1&has_sale_code=false")
+    assert [cashier["email"] for cashier in pending.data["results"]] == ["seller@example.com"]
     listing = authenticated_client(User.objects.get(email="seller@example.com"))
     response = listing.get("/api/sales/", {"store": store.pk, "seller_label__icontains": "Amal", "ordering": "seller_label"})
     assert response.status_code == 200
