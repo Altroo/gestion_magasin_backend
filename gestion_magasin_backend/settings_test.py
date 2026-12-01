@@ -59,6 +59,14 @@ CHANNEL_LAYERS = {
     },
 }
 
+CACHES = {
+    **CACHES,  # noqa: F405
+    "checkout": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": "checkout-tests",
+    },
+}
+
 # Static CORS for tests and local Playwright checks.
 CORS_ALLOWED_ORIGINS = (
     "http://localhost:3006",

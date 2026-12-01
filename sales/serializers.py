@@ -275,6 +275,13 @@ class SaleCreateSerializer(serializers.Serializer):
         return attrs
 
 
+class CheckoutSaleSerializer(SaleCreateSerializer):
+    store = serializers.IntegerField(min_value=1)
+    seller_id = serializers.IntegerField(min_value=1)
+    password = serializers.CharField(max_length=4096, trim_whitespace=False, write_only=True)
+    idempotency_key = serializers.CharField(max_length=120)
+
+
 class SaleVoidSerializer(serializers.Serializer):
     reason = serializers.CharField(required=False, allow_blank=True)
 

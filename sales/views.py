@@ -1,13 +1,17 @@
 from decimal import Decimal
 
+from django.contrib.auth import get_user_model
+from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
+from django.core.cache import caches
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
-from django.db.models import Count, Sum
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Q, Sum
 from django.http import Http404
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
+from django.views.decorators.debug import sensitive_variables
 from rest_framework import permissions, status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import Throttled, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -16,6 +20,7 @@ from gestion_magasin_backend.utils import CustomPagination, split_csv_query_valu
 from sales.filters import CustomerFilter, PaymentModeFilter, PromotionFilter, SaleFilter
 from sales.models import Customer, PaymentMode, Promotion, PromotionLine, Sale
 from sales.serializers import (
+    CheckoutSaleSerializer,
     CustomerSerializer,
     PaymentModeSerializer,
     PromotionCreateSerializer,
@@ -609,6 +614,87 @@ class SaleListCreateView(APIView):
         sale = create_sale(
             store=store, user=request.user, validated_data=serializer.validated_data
         )
+        return Response(SaleSerializer(sale).data, status=status.HTTP_201_CREATED)
+
+
+def _checkout_sellers(user, store):
+    members = Q(
+        store_memberships__store=store,
+        store_memberships__is_active=True,
+        store_memberships__role__code__in=WRITE_ROLES,
+    ) & (Q(store_memberships__role__code=Role.Codes.VENDEUR) | Q(can_create=True))
+    if user.is_staff:
+        members |= Q(pk=user.pk)
+    return (
+        get_user_model().objects.filter(members, is_active=True, pointage_only=False)
+        .exclude(password__startswith=UNUSABLE_PASSWORD_PREFIX)
+        .exclude(password="")
+        .distinct()
+    )
+
+
+def _checkout_store(request):
+    if request.user.pointage_only:
+        raise PermissionDenied("Ce compte n’a pas accès à la caisse.")
+    return get_store_from_request(request, roles=WRITE_ROLES)
+
+
+@sensitive_variables("password")
+def _verify_checkout_password(user, seller, password):
+    attempts = caches["checkout"]
+    key = f"password-attempts:{user.pk}"
+    attempts.add(key, 0, timeout=60)
+    try:
+        count = attempts.incr(key)
+    except ValueError:
+        attempts.add(key, 0, timeout=60)
+        count = attempts.incr(key)
+    if count > 5:
+        raise Throttled()
+    if not seller.check_password(password):
+        raise ValidationError({"password": ["Mot de passe incorrect."]})
+    try:
+        attempts.decr(key)
+    except ValueError:
+        pass
+
+
+class CheckoutSaleView(APIView):
+    permission_classes = (permissions.IsAuthenticated,)
+
+    @staticmethod
+    def get(request, *args, **kwargs):
+        store = _checkout_store(request)
+        sellers = _checkout_sellers(request.user, store).order_by("first_name", "last_name", "email")
+        return Response([{"id": seller.pk, "name": str(seller)} for seller in sellers])
+
+    @staticmethod
+    @sensitive_variables()
+    def post(request, *args, **kwargs):
+        store = _checkout_store(request)
+        serializer = CheckoutSaleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if data["store"] != store.pk:
+            raise ValidationError({"store": ["Magasin invalide."]})
+        seller = _checkout_sellers(request.user, store).filter(pk=data.pop("seller_id")).first()
+        if seller is None:
+            raise PermissionDenied("Ce vendeur n’est pas autorisé pour ce magasin.")
+
+        _ensure_wholesale_sale_permission(request.user, data["sale_type"], store)
+        _ensure_wholesale_sale_permission(seller, data["sale_type"], store)
+        _verify_checkout_password(request.user, seller, data.pop("password"))
+        try:
+            sale = create_sale(store=store, user=seller, validated_data=data)
+        except IntegrityError:
+            sale = Sale.objects.filter(store=store, idempotency_key=data["idempotency_key"]).first()
+            if sale is None:
+                raise
+        if sale.seller_id != seller.pk:
+            return Response(
+                {"detail": "Cette vente a déjà été enregistrée par un autre vendeur."},
+                status=status.HTTP_409_CONFLICT,
+            )
         return Response(SaleSerializer(sale).data, status=status.HTTP_201_CREATED)
 
 

@@ -7,7 +7,6 @@ ALLOWED_HOSTS=['localhost','127.0.0.1','testserver']
 INSTALLED_APPS=[*INSTALLED_APPS,'simple_history']  # noqa: F405
 MIDDLEWARE=[*MIDDLEWARE,'simple_history.middleware.HistoryRequestMiddleware']  # noqa: F405
 PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher']
-CACHES={'default':{'BACKEND':'django.core.cache.backends.locmem.LocMemCache'}}
 CHAT_AI_ASSISTANT_ENABLED=True
 CHAT_AI_MODEL_URL='http://127.0.0.1:9/v1'
 CHAT_AI_MODEL_ID='isolated-test-no-inference'

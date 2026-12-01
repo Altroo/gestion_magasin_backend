@@ -114,10 +114,11 @@ def create_sale(*, store, user, validated_data) -> Sale:
     if payment_mode and payment_mode.is_credit:
         payment_status = Sale.PaymentStatuses.IN_PROGRESS
 
-    sale = Sale.objects.create(
+    seller = user if getattr(user, "is_authenticated", False) else None
+    sale = Sale(
         store=store,
         stock_store=stock_store,
-        seller=user if getattr(user, "is_authenticated", False) else None,
+        seller=seller,
         customer=customer,
         payment_mode=payment_mode,
         payment_status=payment_status,
@@ -131,6 +132,9 @@ def create_sale(*, store, user, validated_data) -> Sale:
         offline_created_at=validated_data.get("offline_created_at"),
         note=validated_data.get("note", ""),
     )
+    if seller is not None:
+        sale._history_user = seller
+    sale.save()
 
     for item in prepared_lines:
         SaleLine.objects.create(sale=sale, **item)
@@ -158,7 +162,7 @@ def create_sale(*, store, user, validated_data) -> Sale:
             sale=sale,
             amount=total,
             note=f"Crédit vente #{sale.pk}",
-            created_by=user if getattr(user, "is_authenticated", False) else None,
+            created_by=seller,
         )
 
     return sale

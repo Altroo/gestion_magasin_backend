@@ -69,12 +69,15 @@ def apply_stock_movement(
             }
         )
 
+    actor = user if getattr(user, "is_authenticated", False) else None
     balance.quantity = next_quantity
     if unit_cost is not None and delta > 0:
         balance.average_cost = _decimal(unit_cost)
+    if actor is not None:
+        balance._history_user = actor
     balance.save(update_fields=["quantity", "average_cost", "date_updated"])
 
-    movement = StockMovement.objects.create(
+    movement = StockMovement(
         store=store,
         product=product,
         movement_type=movement_type,
@@ -84,8 +87,11 @@ def apply_stock_movement(
         source_type=source_type,
         source_id=source_id,
         note=note,
-        created_by=user if getattr(user, "is_authenticated", False) else None,
+        created_by=actor,
     )
+    if actor is not None:
+        movement._history_user = actor
+    movement.save()
     _notify_low_stock(balance)
     return movement
 

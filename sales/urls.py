@@ -1,6 +1,7 @@
 from django.urls import path
 
 from sales.views import (
+    CheckoutSaleView,
     CustomerDetailEditDeleteView,
     CustomerListCreateView,
     PaymentModeDetailEditDeleteView,
@@ -29,6 +30,7 @@ urlpatterns = [
     path("promotions/bulk-delete/", BulkDeletePromotionsView.as_view(), name="promotions-bulk-delete"),
     path("promotions/<int:pk>/", PromotionDetailEditDeleteView.as_view(), name="promotions-detail"),
     path("sync-offline/", SaleSyncOfflineView.as_view(), name="sales-sync-offline"),
+    path("checkout/", CheckoutSaleView.as_view(), name="sales-checkout"),
     path("dashboard/", SaleDashboardView.as_view(), name="sales-dashboard"),
     path("<int:pk>/void/", SaleVoidView.as_view(), name="sales-void"),
     path("<int:pk>/facture/", SaleFacturePdfView.as_view(), name="sales-facture"),

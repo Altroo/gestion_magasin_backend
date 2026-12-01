@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache import caches
 from rest_framework import status
 from rest_framework.test import APIClient
 
@@ -99,6 +100,82 @@ def test_confirm_sale_reduces_stock_and_creates_audit_rows():
         quantity=Decimal("-1.000"),
         source_id=sale.pk,
     ).exists()
+
+
+def test_checkout_lists_eligible_sellers_and_records_the_selected_seller():
+    session_user = create_user()
+    store, product = create_store_setup(session_user)
+    seller = User.objects.create_user(email="colleague@example.com", password="colleague-pass")
+    role = Role.objects.get(code=Role.Codes.VENDEUR)
+    StoreMembership.objects.create(user=seller, store=store, role=role)
+    outsider = create_user("other-store@example.com")
+    inactive = create_user("inactive@example.com")
+    StoreMembership.objects.create(user=inactive, store=store, role=role, is_active=False)
+    sso_only = User.objects.create_user(email="sso@example.com", password=None)
+    StoreMembership.objects.create(user=sso_only, store=store, role=role)
+    client = authenticated_client(session_user)
+    url = "/api/sales/checkout/"
+    caches["checkout"].clear()
+
+    options = client.get(url, {"store": store.pk})
+    assert options.status_code == 200
+    assert {item["id"] for item in options.data} == {session_user.pk, seller.pk}
+    assert all(set(item) == {"id", "name"} for item in options.data)
+    assert authenticated_client(outsider).get(url, {"store": store.pk}).status_code == 403
+
+    payload = {
+        "store": store.pk,
+        "lines": [{"product": product.pk, "quantity": "1"}],
+        "idempotency_key": "checkout-retry",
+        "seller_id": seller.pk,
+    }
+    assert client.post(url, payload, format="json").status_code == 400
+    assert client.post(url, {**payload, "password": "securepass123"}, format="json").status_code == 400
+    assert client.post(
+        url, {**payload, "seller_id": outsider.pk, "password": "securepass123"}, format="json"
+    ).status_code == 403
+    assert not Sale.objects.exists()
+
+    valid_payload = {**payload, "password": "colleague-pass"}
+    response = client.post(url, valid_payload, format="json")
+    assert response.status_code == 201
+    assert response.data["seller"] == seller.pk
+    assert "password" not in response.data
+    sale = Sale.objects.get()
+    assert sale.seller_id == seller.pk
+    assert sale.history.get(history_type="+").history_user_id == seller.pk
+    movement = StockMovement.objects.get(source_id=sale.pk)
+    assert movement.created_by_id == seller.pk
+    assert movement.history.get(history_type="+").history_user_id == seller.pk
+
+    retry = client.post(url, valid_payload, format="json")
+    assert retry.status_code == 201
+    assert retry.data["id"] == response.data["id"]
+    other_seller = {**payload, "seller_id": session_user.pk, "password": "securepass123"}
+    assert client.post(url, other_seller, format="json").status_code == 409
+    assert Sale.objects.count() == 1
+    assert StockBalance.objects.get(store=store, product=product).quantity == Decimal("2.000")
+
+
+def test_checkout_limits_failed_password_attempts():
+    user = create_user()
+    store, product = create_store_setup(user)
+    client = authenticated_client(user)
+    url = "/api/sales/checkout/"
+    caches["checkout"].clear()
+    payload = {
+        "store": store.pk,
+        "lines": [{"product": product.pk, "quantity": "1"}],
+        "idempotency_key": "checkout-throttled",
+        "seller_id": user.pk,
+        "password": "incorrect",
+    }
+    for _ in range(5):
+        assert client.post(url, payload, format="json").status_code == 400
+    response = client.post(url, {**payload, "password": "securepass123"}, format="json")
+    assert response.status_code == 429
+    assert not Sale.objects.exists()
+    caches["checkout"].clear()
 
 
 def test_wholesale_sale_requires_user_permission():
