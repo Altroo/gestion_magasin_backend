@@ -13,7 +13,7 @@ from rest_framework.exceptions import Throttled, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from account.register import REGISTER_SESSION_CLAIM, SALE_BADGE_DIGITS, sale_badge_hash, sale_code_hash
+from account.register import REGISTER_SESSION_CLAIM, sale_code_hash
 from catalog.models import Product
 from gestion_magasin_backend.utils import CustomPagination, split_csv_query_value
 from sales.filters import CustomerFilter, PaymentModeFilter, PromotionFilter, SaleFilter
@@ -649,18 +649,9 @@ def _checkout_seller(request, store, code, seller_id):
         count = attempts.incr(key)
     if count > 5:
         raise Throttled()
-    if len(code) == SALE_BADGE_DIGITS:
-        membership = eligible.filter(
-            user__is_cashier_profile=True, user__sale_code__badge_hash=sale_badge_hash(code),
-        ).first()
-    else:
-        membership = eligible.filter(user__sale_code__code_hash=sale_code_hash(code)).first()
+    membership = eligible.filter(user__sale_code__code_hash=sale_code_hash(code)).first()
     if membership is None:
-        message = (
-            "Badge de caisse invalide pour ce magasin."
-            if len(code) == SALE_BADGE_DIGITS else "Code de vente incorrect pour ce magasin."
-        )
-        raise ValidationError({"code": [message]})
+        raise ValidationError({"code": ["Code de vente incorrect pour ce magasin."]})
     try:
         attempts.decr(key)
     except ValueError:

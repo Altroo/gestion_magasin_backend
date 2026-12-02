@@ -5,7 +5,7 @@ from django.core.mail import EmailMessage
 from django.db import IntegrityError, transaction
 from django.db.models import Case, CharField, F, Value, When
 from django.db.models.functions import Coalesce, Concat, Lower, NullIf, Trim
-from django.http import FileResponse, Http404
+from django.http import Http404
 from django.views.decorators.debug import sensitive_variables
 from rest_framework import permissions, serializers, status
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
@@ -13,9 +13,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from account.models import CustomUser, SellerSaleCode
-from account.register import SALE_BADGE_DIGITS, sale_badge_hash, sale_code_hash
+from account.register import sale_code_hash
 from gestion_magasin_backend.utils import CustomPagination
-from sales.badges import build_cashier_badge
 from sales.filters import CashierFilter
 from store.models import Role, StoreMembership
 from store.permissions import WRITE_ROLES, cash_register_stores, get_store_from_request, seller_memberships
@@ -88,15 +87,6 @@ def _cashier_data(user):
     return {"id": user.pk, "name": str(user), "email": user.email, "has_sale_code": hasattr(user, "sale_code")}
 
 
-def _cashier_list_data(user):
-    sale_code = getattr(user, "sale_code", None)
-    return {
-        **_cashier_data(user),
-        "can_print_badge": user.is_cashier_profile and sale_code is not None,
-        "has_badge": user.is_cashier_profile and sale_code is not None and bool(sale_code.badge_hash),
-    }
-
-
 class CashierListCreateView(APIView):
     permission_classes = (permissions.IsAdminUser,)
 
@@ -118,10 +108,10 @@ class CashierListCreateView(APIView):
         ).order_by(Lower("cashier_list_name"), "pk")
         memberships = CashierFilter(request.query_params, queryset=memberships).qs
         if "page" not in request.query_params:
-            return Response([_cashier_list_data(member.user) for member in memberships])
+            return Response([_cashier_data(member.user) for member in memberships])
         paginator = CustomPagination()
         page = paginator.paginate_queryset(memberships, request)
-        return paginator.get_paginated_response([_cashier_list_data(member.user) for member in page])
+        return paginator.get_paginated_response([_cashier_data(member.user) for member in page])
 
     @staticmethod
     @sensitive_variables()
@@ -169,29 +159,3 @@ class CashierSendCodeView(APIView):
         code = _assign_code(user)
         _email_code(user, code)
         return Response(_cashier_data(user))
-
-
-class CashierBadgeView(APIView):
-    permission_classes = (permissions.IsAdminUser,)
-
-    @staticmethod
-    @sensitive_variables()
-    @transaction.atomic
-    def post(request, pk):
-        store = _cashier_store(request)
-        membership = seller_memberships().filter(
-            store=store, user_id=pk, user__is_cashier_profile=True,
-        ).select_related("user").first()
-        if membership is None:
-            raise Http404("Ce caissier n’est plus disponible pour ce magasin.")
-        sale_code = SellerSaleCode.objects.select_for_update().filter(seller_id=pk).first()
-        if sale_code is None:
-            raise ValidationError({"code": ["Envoyez d’abord le code de vente à ce caissier."]})
-
-        badge = f"{secrets.randbelow(10 ** SALE_BADGE_DIGITS):0{SALE_BADGE_DIGITS}d}"
-        pdf = build_cashier_badge(str(membership.user), badge)
-        sale_code.badge_hash = sale_badge_hash(badge)
-        sale_code.save(update_fields=["badge_hash"])
-        response = FileResponse(pdf, filename=f"badge-caissier-{pk}.pdf", content_type="application/pdf")
-        response["Cache-Control"] = "private, no-store"
-        return response

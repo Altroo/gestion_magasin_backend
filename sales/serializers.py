@@ -2,7 +2,6 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from account.register import SALE_BADGE_DIGITS
 from catalog.models import Product
 from sales.models import (
     Customer,
@@ -282,8 +281,8 @@ class CheckoutSaleSerializer(SaleCreateSerializer):
     store = serializers.IntegerField(min_value=1)
     seller_id = serializers.IntegerField(min_value=1, required=False)
     code = serializers.RegexField(
-        rf"\A(?:[0-9]{{4}}|[0-9]{{{SALE_BADGE_DIGITS}}})\Z", trim_whitespace=False, write_only=True,
-        error_messages={"invalid": "Scannez un badge ou saisissez un code de vente à 4 chiffres."},
+        r"\A[0-9]{4}\Z", trim_whitespace=False, write_only=True,
+        error_messages={"invalid": "Saisissez un code de vente à 4 chiffres."},
     )
     idempotency_key = serializers.CharField(max_length=120)
 
