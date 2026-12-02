@@ -214,3 +214,4 @@ class CashRegisterSession(models.Model):
 class SellerSaleCode(models.Model):
     seller = models.OneToOneField(CustomUser, on_delete=models.CASCADE, related_name="sale_code")
     code_hash = models.CharField(max_length=64, unique=True)
+    badge_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)

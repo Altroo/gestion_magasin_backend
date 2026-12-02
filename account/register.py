@@ -13,6 +13,7 @@ from .models import CashRegisterSession
 
 REGISTER_SESSION_PREFIX = "caisse_"
 REGISTER_SESSION_CLAIM = "cash_register_session"
+SALE_BADGE_DIGITS = 24
 
 
 def _session_hash(secret):
@@ -77,3 +78,8 @@ class RegisterJWTAuthentication(JWTAuthentication):
 @sensitive_variables("code")
 def sale_code_hash(code):
     return salted_hmac("gestion-magasin.seller-sale-code", code, algorithm="sha256").hexdigest()
+
+
+@sensitive_variables("code")
+def sale_badge_hash(code):
+    return salted_hmac("gestion-magasin.seller-badge", code, algorithm="sha256").hexdigest()
