@@ -1,7 +1,7 @@
 from django.contrib import admin
 from simple_history.admin import SimpleHistoryAdmin
 
-from gestion_magasin_backend.admin_history import register_history_admin
+from gestion_magasin_backend.admin_history import ReadOnlyAdmin, register_history_admin
 from stock.models import (
     InventoryLine,
     InventorySession,
@@ -9,6 +9,7 @@ from stock.models import (
     PurchaseLine,
     StockAddRequest,
     StockBalance,
+    StockImportBatch,
     StockMovement,
     StockTransfer,
     StockTransferLine,
@@ -159,3 +160,11 @@ register_history_admin(
     list_filter=("transfer__target_store",),
     search_fields=("transfer__reference", "product__name", "product__reference", "product__barcode"),
 )
+
+
+@admin.register(StockImportBatch)
+class StockImportBatchAdmin(ReadOnlyAdmin):
+    fields = readonly_fields = list_display = ("store", "file_name", "imported_count", "imported_by", "date_created")
+    list_filter = ("store", "date_created")
+    list_select_related = ("store", "imported_by")
+    search_fields = ("file_name", "imported_by__email")

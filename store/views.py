@@ -11,7 +11,9 @@ from rest_framework.views import APIView
 from gestion_magasin_backend.utils import CustomPagination
 from store.filters import StoreFilter, StoreMembershipFilter
 from store.models import Role, Store, StoreMembership
-from store.permissions import MANAGEMENT_ROLES, user_has_store_role, user_store_ids
+from store.permissions import (
+    MANAGEMENT_ROLES, cashier_management_stores, user_has_store_role, user_store_ids,
+)
 from store.serializers import (
     RoleSerializer,
     StoreDetailSerializer,
@@ -218,12 +220,25 @@ class MyStoresView(APIView):
 
     @staticmethod
     def get(request, *args, **kwargs):
+        cashier_scope = request.query_params.get("scope") == "cashiers"
+        if cashier_scope and not request.user.is_superuser:
+            memberships = StoreMembership.objects.filter(
+                user=request.user, store__in=cashier_management_stores(request.user),
+            ).select_related("store", "role").order_by("store__name")
+            return Response(UserStoreSerializer(memberships, many=True, context={"request": request}).data)
+
         if request.user.is_cash_register or request.user.is_staff or request.user.pointage_only:
             from store.permissions import cash_register_stores
 
             register = request.user.is_cash_register
             role = Role.objects.get(code=Role.Codes.VENDEUR if register else Role.Codes.DIRECTION)
-            stores = (cash_register_stores() if register else Store.objects.filter(is_active=True)).order_by("name")
+            if cashier_scope:
+                stores = cashier_management_stores(request.user)
+            elif register:
+                stores = cash_register_stores()
+            else:
+                stores = Store.objects.filter(is_active=True)
+            stores = stores.order_by("name")
             return Response(
                 [
                     {

@@ -3,7 +3,8 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.template.loader import render_to_string
 
-from account.models import CustomUser
+from account.models import CashRegisterSession, CustomUser, SellerSaleCode
+from gestion_magasin_backend.admin_history import SuperuserMetadataAdmin
 from .forms import CustomAuthShopChangeForm, CustomAuthShopCreationForm
 from .tasks import send_email
 
@@ -167,3 +168,32 @@ class HistoricalCustomUserAdmin(admin.ModelAdmin):
 admin.site.register(CustomUser, CustomUserAdmin)
 
 admin.site.register(CustomUser.history.model, HistoricalCustomUserAdmin)
+
+
+@admin.register(CashRegisterSession)
+class CashRegisterSessionAdmin(SuperuserMetadataAdmin):
+    fields = readonly_fields = list_display = ("user", "date_created")
+    search_fields = ("user__email",)
+    list_select_related = ("user",)
+    date_hierarchy = "date_created"
+
+
+@admin.register(SellerSaleCode)
+class SellerSaleCodeAdmin(SuperuserMetadataAdmin):
+    fields = readonly_fields = list_display = ("seller", "assigned_stores", "badge_issued")
+    search_fields = ("seller__cashier_name", "seller__first_name", "seller__last_name", "seller__email")
+    list_select_related = ("seller",)
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).defer("code_hash").prefetch_related("seller__store_memberships__store")
+
+    @admin.display(description="Magasins actifs")
+    def assigned_stores(self, obj):
+        return ", ".join(
+            membership.store.name for membership in obj.seller.store_memberships.all()
+            if membership.is_active and membership.store.is_active
+        )
+
+    @admin.display(boolean=True, description="Badge émis")
+    def badge_issued(self, obj):
+        return obj.badge_hash is not None

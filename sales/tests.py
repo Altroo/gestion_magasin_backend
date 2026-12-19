@@ -74,7 +74,7 @@ def authenticated_client(user):
 
 
 def cashier_admin_client():
-    admin = User.objects.create_user("admin@example.test", "admin-password", is_staff=True)
+    admin = User.objects.create_superuser("admin@example.test", "admin-password")
     client = APIClient()
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {AccessToken.for_user(admin)}")
     return client
@@ -226,7 +226,9 @@ def test_admin_emails_unique_cashier_codes_and_register_attributes_each_sale():
         code = re.search(r"\b[0-9]{4}\b", delivered.body).group()
         codes.append(code)
         assert SellerSaleCode.objects.get(seller=cashier).code_hash == sale_code_hash(code)
-        assert response.data in admin.get(list_url).data
+        assert {
+            **response.data, "can_remove": True, "can_print_badge": True, "has_badge": False,
+        } in admin.get(list_url).data
 
         checkout = client.post("/api/sales/checkout/", {
             "store": store.pk,

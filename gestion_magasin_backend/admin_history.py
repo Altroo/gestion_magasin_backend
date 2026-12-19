@@ -47,3 +47,22 @@ def register_history_admin(model, *, display_fields=("id",), list_filter=(), sea
         admin.site.register(history_model, admin_class)
     except AlreadyRegistered:
         pass
+
+
+class ReadOnlyAdmin(admin.ModelAdmin):
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+class SuperuserMetadataAdmin(ReadOnlyAdmin):
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser and super().has_view_permission(request, obj)
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser and super().has_module_permission(request)

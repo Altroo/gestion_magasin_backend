@@ -19,12 +19,28 @@ def cash_register_stores():
     return Store.objects.filter(is_active=True, is_global_stock=False).exclude(code="mbr-south")
 
 
-def seller_memberships():
+def cashier_management_stores(user):
+    if not (user.is_authenticated and user.is_staff):
+        return Store.objects.none()
+    stores = cash_register_stores() | Store.objects.filter(code="mbr-south", is_global_stock=True, is_active=True)
+    if user.is_superuser:
+        return stores
+    return stores.filter(
+        memberships__user=user,
+        memberships__is_active=True,
+        memberships__role__code__in=MANAGEMENT_ROLES,
+    )
+
+
+def seller_memberships(*, include_mbr_south=False):
+    stores = cash_register_stores()
+    if include_mbr_south:
+        stores = stores | Store.objects.filter(code="mbr-south", is_global_stock=True, is_active=True)
     return StoreMembership.objects.filter(
-        is_active=True, store__is_active=True, store__is_global_stock=False,
+        is_active=True, store__in=stores,
         role__code=Role.Codes.VENDEUR, user__is_active=True,
         user__is_cash_register=False, user__pointage_only=False,
-    ).exclude(store__code="mbr-south")
+    )
 
 
 def _role_values(roles: Iterable[str] | None) -> set[str] | None:
